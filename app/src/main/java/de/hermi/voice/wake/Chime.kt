@@ -18,7 +18,9 @@ enum class Chime(val durationMs: Int, private vararg val notes: Double) {
     /** „Verstanden und gesendet“: ein kurzer heller Ton. */
     SENT(90, 1320.0),
     /** „Nichts verstanden“: absteigend und länger. */
-    NOT_HEARD(300, 520.0, 350.0);
+    NOT_HEARD(300, 520.0, 350.0),
+    /** „Vorlesen beendet, nichts gesendet“: zweimal derselbe kurze Ton. */
+    STOPPED(180, 660.0, 660.0);
 
     private val samples: ShortArray by lazy {
         val perNote = RATE * durationMs / 1000 / notes.size

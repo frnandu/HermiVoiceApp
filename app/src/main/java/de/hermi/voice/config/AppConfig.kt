@@ -90,6 +90,11 @@ class AppConfig(context: Context) {
         get() = prefs.getBoolean(KEY_INTERRUPT_READING, true)
         set(value) = prefs.edit().putBoolean(KEY_INTERRUPT_READING, value).apply()
 
+    /** Wörter, die das Vorlesen beenden, ohne gesendet zu werden (leer = keine). */
+    var stopWords: String
+        get() = prefs.getString(KEY_STOP_WORDS, null) ?: de.hermi.voice.wake.StopWords.DEFAULT
+        set(value) = prefs.edit().putString(KEY_STOP_WORDS, value.trim()).apply()
+
     /** Freihändig: So viele Sekunden nach einer Antwort geht es ohne Aktivierungswort
      *  weiter (0 = nie). */
     var followUpSeconds: Int
@@ -641,6 +646,7 @@ class AppConfig(context: Context) {
         private const val KEY_HANDS_FREE = "hands_free"
         private const val KEY_WAKE_PHRASES = "wake_phrases"
         private const val KEY_WAKE_SCREEN = "wake_screen"
+        private const val KEY_STOP_WORDS = "stop_words"
         private const val KEY_INTERRUPT_READING = "interrupt_reading"
         private const val KEY_FOLLOW_UP_SECONDS = "follow_up_seconds"
         const val DEFAULT_FOLLOW_UP_SECONDS = 10

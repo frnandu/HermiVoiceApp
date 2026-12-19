@@ -421,6 +421,8 @@
     <string name="wake_screen_hint">Bei ausgeschaltetem Bildschirm bremst Android die OSTT-App stark: Der Text kommt dann erst nach rund 10 Sekunden. Deshalb geht der Bildschirm nach dem Aktivierungswort an, bis die Nachricht gesendet ist. Die eingebaute Spracherkennung braucht das nicht.</string>
     <string name="interrupt_label">Vorlesen durch Sprechen unterbrechen</string>
     <string name="interrupt_hint">Einfach in normaler Lautstärke hineinsprechen: Das Vorlesen hält an, sobald es etwas gehört haben könnte, stoppt, wenn du weitersprichst, und das Gesagte wird zur nächsten Nachricht. Spricht niemand, geht es an derselben Stelle weiter. Gilt ab der nächsten Antwort; in der ersten Sekunde der allerersten Antwort lernt die App noch den Klang des Telefons.</string>
+    <string name="stop_words_label">Stoppwörter (durch Komma getrennt)</string>
+    <string name="stop_words_hint">Nur eines davon sagen, während vorgelesen wird: Das Vorlesen endet und nichts wird gesendet, ein kurzer Doppelton bestätigt es. Jede Sprache, die deine Spracherkennung versteht, funktioniert. Längere Sätze werden wie gewohnt gesendet.</string>
     <string name="follow_up_label">Weitersprechen ohne Aktivierungswort (Sekunden)</string>
     <string name="follow_up_hint">Nach einer Antwort (und dem Vorlesen) hört HermiVoice so lange weiter zu: Nach dem Ton einfach weitersprechen. Danach ist wieder das Aktivierungswort nötig. 0 schaltet das aus, höchstens 60. Auch Gespräche oder ein Fernseher in der Nähe können in dieser Zeit als Nachricht gesendet werden.</string>
     <string name="wake_save">Speichern</string>

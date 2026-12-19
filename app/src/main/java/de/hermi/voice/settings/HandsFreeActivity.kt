@@ -21,6 +21,7 @@ class HandsFreeActivity : SettingsSectionActivity() {
         super.onCreate(savedInstanceState)
         val input = findViewById<EditText>(R.id.wakePhrasesInput)
         input.setText(WakePhrases.parse(config.wakePhrases).joinToString("\n"))
+        findViewById<EditText>(R.id.stopWordsInput).setText(config.stopWords)
         findViewById<EditText>(R.id.followUpInput).setText(config.followUpSeconds.toString())
         findViewById<SwitchCompat>(R.id.interruptSwitch).apply {
             isChecked = config.interruptReading
@@ -45,6 +46,7 @@ class HandsFreeActivity : SettingsSectionActivity() {
                     status.text = getString(R.string.wake_unknown_words, unknown.joinToString(", ") { it.lowercase() })
                 } else {
                     config.wakePhrases = phrases.joinToString("\n")
+                    config.stopWords = findViewById<EditText>(R.id.stopWordsInput).text.toString()
                     val seconds = findViewById<EditText>(R.id.followUpInput)
                     config.followUpSeconds =
                         seconds.text.toString().toIntOrNull() ?: AppConfig.DEFAULT_FOLLOW_UP_SECONDS

@@ -421,6 +421,8 @@
     <string name="wake_screen_hint">With the screen off, Android slows the OSTT app down a lot: the text then takes about 10 seconds. So the screen turns on after the wake words until the message is sent. The built-in speech recognition does not need this.</string>
     <string name="interrupt_label">Interrupt reading aloud by speaking</string>
     <string name="interrupt_hint">Just start talking in a normal voice: reading pauses as soon as it might have heard you, stops when you keep talking, and what you say becomes the next message. If nobody speaks, it continues where it paused. Applies from the next answer on; the first second of the very first answer is needed to learn the sound of your phone.</string>
+    <string name="stop_words_label">Stop words (separated by commas)</string>
+    <string name="stop_words_hint">Say only one of these while an answer is being read: reading ends and nothing is sent, confirmed by a short double beep. Any language your speech recognition understands works. Longer sentences are sent as usual.</string>
     <string name="follow_up_label">Keep talking without the wake words (seconds)</string>
     <string name="follow_up_hint">After an answer (and reading it aloud), HermiVoice keeps listening for this long: just speak after the sound. After that the wake words are needed again. 0 turns this off, 60 is the maximum. Other people talking or a TV nearby can also be sent as a message during this time.</string>
     <string name="wake_save">Save</string>

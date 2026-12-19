@@ -207,9 +207,9 @@ class BargeInDetector(
         private const val SPAN = 6
         private const val HOT = 4
         /** In der Pause: verklingen lassen, dann höchstens so lange auf Sprache warten. */
-        private const val FADE = 8
+        private const val FADE = 4
         private const val LISTEN = 14
-        private const val CONFIRM = 4
+        private const val CONFIRM = 2
         /** Nach der Pause, bis Wiedergabe und Mikrofon wieder zusammenpassen. */
         private const val AFTER_PAUSE = 12
         private const val STEP = 0.15f

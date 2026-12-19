@@ -92,6 +92,7 @@ import de.hermi.voice.wake.Chime
 import de.hermi.voice.wake.ScreenWake
 import de.hermi.voice.wake.SpeechEndDetector
 import de.hermi.voice.wake.WakeModel
+import de.hermi.voice.wake.StopWords
 import de.hermi.voice.wake.WakePhrases
 import de.hermi.voice.wake.WakeWordService
 import de.hermi.voice.stt.OsttSession
@@ -237,6 +238,8 @@ class MainActivity : AppCompatActivity() {
     private val bargeInProfiles = java.util.concurrent.ConcurrentHashMap<Int, BargeInDetector.Profile>()
     /** Hat das Vorlesen unterbrochen und puffert, bis die Aufnahme beginnen kann. */
     private var interruption: BargeInSource? = null
+    /** Die aktuelle Aufnahme hat das Vorlesen unterbrochen: Stoppwörter gelten. */
+    private var interruptedReading = false
     private var speaking = false
     private var state = State.READY
     /** Laufende Aufnahme nach einem Aktivierungswort; sie endet von selbst (null = keine). */
@@ -778,12 +781,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Meldet einmal je freihändiger Nachricht hörbar, ob sie gesendet wurde. */
-    private fun reportHandsFree(sent: Boolean) {
+    private fun reportHandsFree(sent: Boolean, sound: Chime = if (sent) Chime.SENT else Chime.NOT_HEARD) {
         if (!reportWithSound) return
         reportWithSound = false
         screenWake.release()
         followUpPending = sent && config.followUpSeconds > 0
-        (if (sent) Chime.SENT else Chime.NOT_HEARD).play()
+        sound.play()
     }
 
     /** Liest eine Antwort aus dem Verlauf (erneut) vor, auch bei ausgeschaltetem
@@ -1134,6 +1137,7 @@ class MainActivity : AppCompatActivity() {
         recording = true
         followUpPending = false
         audioSource = source
+        interruptedReading = source !== microphone
         handsFreeTake = take
         reportWithSound = take != null
         setState(State.LISTENING)
@@ -1304,6 +1308,11 @@ class MainActivity : AppCompatActivity() {
         if (text.isBlank()) {
             setState(State.READY)
             reportHandsFree(sent = false)
+            return
+        }
+        if (interruptedReading && StopWords.matches(text, config.stopWords)) {
+            setState(State.READY)
+            reportHandsFree(sent = false, Chime.STOPPED)
             return
         }
         maybeAutoResetSession()
