@@ -1,5 +1,6 @@
 package de.hermi.voice.config
 
+import de.hermi.voice.wake.WakePhrases
 import android.content.Context
 import android.content.SharedPreferences
 import de.hermi.voice.AppLocale
@@ -63,6 +64,38 @@ class AppConfig(context: Context) {
         get() = prefs.getString(KEY_ACTIVE_STT_LANGUAGE, "de") ?: "de"
         set(value) = prefs.edit().putString(KEY_ACTIVE_STT_LANGUAGE, value).apply()
 
+    /** Spracherkennung über die App „Offline Speech to Text“ statt über das
+     *  eingebaute sherpa-onnx-Modell. Standard: aus. */
+    var useOstt: Boolean
+        get() = prefs.getBoolean(KEY_USE_OSTT, false)
+        set(value) = prefs.edit().putBoolean(KEY_USE_OSTT, value).apply()
+
+    /** Freihändiger Modus: auf die Aktivierungswörter hören. Standard: aus. */
+    var handsFree: Boolean
+        get() = prefs.getBoolean(KEY_HANDS_FREE, false)
+        set(value) = prefs.edit().putBoolean(KEY_HANDS_FREE, value).apply()
+
+    /** Aktivierungswörter, durch Zeilenumbruch oder Komma getrennt. */
+    var wakePhrases: String
+        get() = prefs.getString(KEY_WAKE_PHRASES, null)?.takeIf { it.isNotBlank() } ?: WakePhrases.DEFAULT
+        set(value) = prefs.edit().putString(KEY_WAKE_PHRASES, value).apply()
+
+    /** Freihändig mit OSTT: Bildschirm einschalten, weil OSTT sonst sehr langsam ist. */
+    var wakeScreen: Boolean
+        get() = prefs.getBoolean(KEY_WAKE_SCREEN, true)
+        set(value) = prefs.edit().putBoolean(KEY_WAKE_SCREEN, value).apply()
+
+    /** Freihändig: Hineinsprechen unterbricht das Vorlesen. */
+    var interruptReading: Boolean
+        get() = prefs.getBoolean(KEY_INTERRUPT_READING, true)
+        set(value) = prefs.edit().putBoolean(KEY_INTERRUPT_READING, value).apply()
+
+    /** Freihändig: So viele Sekunden nach einer Antwort geht es ohne Aktivierungswort
+     *  weiter (0 = nie). */
+    var followUpSeconds: Int
+        get() = prefs.getInt(KEY_FOLLOW_UP_SECONDS, DEFAULT_FOLLOW_UP_SECONDS)
+        set(value) = prefs.edit().putInt(KEY_FOLLOW_UP_SECONDS, value.coerceIn(0, MAX_FOLLOW_UP_SECONDS)).apply()
+
     var serverUrl: String
         get() = prefs.getString(KEY_URL, "") ?: ""
         set(value) = prefs.edit().putString(KEY_URL, value.trim()).apply()
@@ -115,7 +148,7 @@ class AppConfig(context: Context) {
         get() = prefs.getBoolean(KEY_HAPTIC_FEEDBACK, true)
         set(value) = prefs.edit().putBoolean(KEY_HAPTIC_FEEDBACK, value).apply()
 
-    /** Antwort nach dem Senden per Mikrofon automatisch vorlesen
+    /** Antworten automatisch vorlesen, unabhängig von der Eingabeart
      *  (systemweite Sprachausgabe). Standard: aus (still, bis aktiviert). */
     var ttsReadAnswer: Boolean
         get() = prefs.getBoolean(KEY_TTS_READ_ANSWER, false)
@@ -604,6 +637,14 @@ class AppConfig(context: Context) {
     companion object {
         private const val KEY_UI_LANGUAGE = "ui_language_mode"
         private const val KEY_ACTIVE_STT_LANGUAGE = "active_stt_language"
+        private const val KEY_USE_OSTT = "use_ostt"
+        private const val KEY_HANDS_FREE = "hands_free"
+        private const val KEY_WAKE_PHRASES = "wake_phrases"
+        private const val KEY_WAKE_SCREEN = "wake_screen"
+        private const val KEY_INTERRUPT_READING = "interrupt_reading"
+        private const val KEY_FOLLOW_UP_SECONDS = "follow_up_seconds"
+        const val DEFAULT_FOLLOW_UP_SECONDS = 10
+        const val MAX_FOLLOW_UP_SECONDS = 60
         private const val KEY_URL = "server_url"
         private const val KEY_EXTERNAL_DOMAIN = "external_domain"
         private const val KEY_API_KEY = "api_key"

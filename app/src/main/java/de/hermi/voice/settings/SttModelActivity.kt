@@ -1,15 +1,21 @@
 package de.hermi.voice.settings
 
 import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.view.View
 import android.widget.Button
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import de.hermi.voice.R
 import de.hermi.voice.stt.ModelManager
+import de.hermi.voice.stt.Ostt
 import kotlin.concurrent.thread
 
 /**
- * Sprachmodell (STT): installierte Version anzeigen und manuell auf Updates
+ * Spracherkennung (STT): Erkenner wählen (eingebaut oder die App „Offline Speech
+ * to Text“); für den eingebauten installierte Version anzeigen und manuell auf Updates
  * prüfen. Kein explizites Speichern nötig (nur Update-Flow).
  */
 class SttModelActivity : SettingsSectionActivity() {
@@ -29,6 +35,52 @@ class SttModelActivity : SettingsSectionActivity() {
             ModelManager.versionDate(installedName) ?: installedName
         )
         findViewById<Button>(R.id.checkModelButton).setOnClickListener { checkModelUpdate() }
+
+        findViewById<RadioGroup>(R.id.sttEngineGroup).apply {
+            check(if (config.useOstt) R.id.sttEngineOstt else R.id.sttEngineBuiltin)
+            setOnCheckedChangeListener { _, id ->
+                config.useOstt = id == R.id.sttEngineOstt
+                updateEngineUi()
+            }
+        }
+        findViewById<Button>(R.id.osttOpenButton).setOnClickListener { openOstt() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Nach Installation/Update von OSTT den Status neu bewerten.
+        updateEngineUi()
+    }
+
+    private fun updateEngineUi() {
+        val ostt = config.useOstt
+        findViewById<View>(R.id.builtinSection).visibility = if (ostt) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.osttSection).visibility = if (ostt) View.VISIBLE else View.GONE
+        val status = Ostt.status(this)
+        findViewById<TextView>(R.id.osttStatusText).setText(
+            when (status) {
+                Ostt.Status.READY -> R.string.ostt_status_ready
+                Ostt.Status.ANDROID_TOO_OLD -> R.string.ostt_status_android
+                Ostt.Status.NOT_INSTALLED -> R.string.ostt_status_missing
+                Ostt.Status.OUTDATED -> R.string.ostt_status_outdated
+            }
+        )
+        findViewById<Button>(R.id.osttOpenButton).apply {
+            visibility = if (status == Ostt.Status.ANDROID_TOO_OLD) View.GONE else View.VISIBLE
+            setText(if (status == Ostt.Status.READY) R.string.ostt_open else R.string.ostt_install)
+        }
+    }
+
+    /** Öffnet OSTT (Modelle, Wörterbuch) bzw. dessen Installationsseite. */
+    private fun openOstt() {
+        val launch = if (Ostt.status(this) == Ostt.Status.READY) {
+            packageManager.getLaunchIntentForPackage(Ostt.PACKAGE)
+        } else null
+        try {
+            startActivity(launch ?: Intent(Intent.ACTION_VIEW, Uri.parse(Ostt.INSTALL_URL)))
+        } catch (e: android.content.ActivityNotFoundException) {
+            Toast.makeText(this, Ostt.INSTALL_URL, Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Manuelle Prüfung: ignoriert das Wochenfenster, prüft immer sofort. */

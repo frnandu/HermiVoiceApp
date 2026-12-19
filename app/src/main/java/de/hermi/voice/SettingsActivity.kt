@@ -17,6 +17,7 @@ import de.hermi.voice.settings.BotsActivity
 import de.hermi.voice.settings.ChatModelActivity
 import de.hermi.voice.settings.CloudProvidersActivity
 import de.hermi.voice.settings.CredentialsActivity
+import de.hermi.voice.settings.HandsFreeActivity
 import de.hermi.voice.settings.LanguageActivity
 import de.hermi.voice.settings.NotificationActivity
 import de.hermi.voice.settings.ReasoningActivity
@@ -58,6 +59,7 @@ class SettingsActivity : AppCompatActivity() {
 
         val categories = listOf(
             Category(R.string.model_section_title, R.string.settings_cat_stt_desc, SttModelActivity::class.java),
+            Category(R.string.wake_section_title, R.string.settings_cat_wake_desc, HandsFreeActivity::class.java),
             Category(R.string.language_section_title, R.string.settings_cat_language_desc, LanguageActivity::class.java),
             Category(R.string.credentials_section_title, R.string.settings_cat_credentials_desc, CredentialsActivity::class.java),
             Category(R.string.bots_section_title, R.string.settings_cat_bots_desc, BotsActivity::class.java),

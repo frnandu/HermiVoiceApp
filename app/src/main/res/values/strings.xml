@@ -6,7 +6,7 @@
     <string name="credentials_section_title">Hermes-URL und Zugangsdaten</string>
     <string name="settings_cat_credentials_desc">Server-URL, API-Key, externe Gateway-Domain, Nachrichten-Präfix</string>
     <string name="settings_cat_bots_desc">Mehrere Hermes-Profile mit eigenem API-Key und eigener Modellwahl</string>
-    <string name="settings_cat_stt_desc">Installierte Spracherkennung prüfen und aktualisieren</string>
+    <string name="settings_cat_stt_desc">Erkennung wählen (eingebaut oder Offline Speech to Text), Modell aktualisieren</string>
     <string name="settings_cat_chatmodel_desc">Primärmodell, Fallback und Test für die Antworten</string>
     <string name="reasoning_section_title">Reasoning</string>
     <string name="settings_cat_reasoning_desc">Denken der lokalen und der Cloud-Modelle steuern (an/aus und Denk-Stufe)</string>
@@ -185,7 +185,16 @@
     <string name="haptic_feedback_switch_label">Vibration beim Aufnahme-Start/Stopp</string>
     <string name="haptic_feedback_switch_hint">Kurzer Puls beim Start, längerer Puls beim Stopp — bestätigt die Aufnahme ohne Blick aufs Display.</string>
     <string name="tts_read_answer_label">Antwort automatisch vorlesen</string>
-    <string name="tts_read_answer_hint">Liest die Antwort nach dem Senden per Mikrofon vor (systemweite Sprachausgabe). Wird gestoppt, sobald eine neue Aufnahme startet.</string>
+    <string name="tts_read_answer_hint">Liest jede Antwort vor, egal ob gesprochen oder getippt gefragt (systemweite Sprachausgabe). Die Sprache wird automatisch erkannt; Stimmen kommen aus den installierten Sprachausgabe-Apps. Wird gestoppt, sobald eine neue Aufnahme startet oder eine Nachricht gesendet wird. Auch über das Lautsprecher-Symbol im Chat umschaltbar. Das Stopp-Symbol daneben beendet nur das laufende Vorlesen; „Vorlesen“ unter einer Antwort liest sie erneut.</string>
+    <string name="tts_toggle_enable">Vorlesen einschalten</string>
+    <string name="tts_toggle_disable">Vorlesen ausschalten</string>
+    <string name="tts_stop">Vorlesen stoppen</string>
+    <string name="tts_read_message">Vorlesen</string>
+    <string name="tts_enabled_notice">Antworten werden vorgelesen</string>
+    <string name="tts_disabled_notice">Vorlesen aus</string>
+    <string name="tts_unavailable_notice">Keine Sprachausgabe verfügbar. Bitte in den Android-Einstellungen eine Text-in-Sprache-Engine einrichten.</string>
+    <string name="tts_voice_missing">Keine Stimme für %1$s installiert. Es liest die Standardstimme.</string>
+    <string name="tts_voice_missing_download">Keine Stimme für %1$s installiert. Es liest die Standardstimme. Eine passende lässt sich in „%2$s“ herunterladen.</string>
     <string name="start_input_mode_label">Beim Start Sprach-Eingabe</string>
     <string name="start_input_mode_hint">Bei aktiviertem Schalter startet die App im Sprach-Modus (Mikrofon); sonst im Tastatur-Modus.</string>
     <string name="keyboard_after_answer_label">Tastatur im Vordergrund</string>
@@ -386,4 +395,44 @@
     <string name="update_install_ready_title">Update bereit</string>
     <string name="update_install_ready_message">Die Datei wurde per SHA-256 geprüft. Jetzt installieren?</string>
     <string name="update_install">Installieren</string>
+
+    <!-- Externe Spracherkennung: App „Offline Speech to Text“ (OSTT) -->
+    <string name="stt_engine_label">Erkennung durch</string>
+    <string name="stt_engine_builtin">Eingebautes Modell</string>
+    <string name="stt_engine_ostt">Offline Speech to Text (App)</string>
+    <string name="stt_engine_ostt_hint">Modell, Sprachen und Wörterbuch stellst du in der App „Offline Speech to Text“ ein. Die Erkennung bleibt auf dem Gerät. Der Text erscheint schon beim Sprechen, je nach Modell etwa ein bis zwei Sekunden verzögert. Die Mikrofon-Verstärkung von HermiVoice gilt hier nicht.</string>
+    <string name="ostt_status_ready">Installiert und verbunden</string>
+    <string name="ostt_status_missing">„Offline Speech to Text“ ist nicht installiert.</string>
+    <string name="ostt_status_outdated">„Offline Speech to Text“ ist zu alt. Bitte aktualisieren.</string>
+    <string name="ostt_status_android">„Offline Speech to Text“ lässt sich erst ab Android 13 anbinden.</string>
+    <string name="ostt_open">Offline Speech to Text öffnen</string>
+    <string name="ostt_install">Installationsseite öffnen</string>
+    <string name="ostt_still_recognizing">Die letzte Aufnahme wird noch erkannt</string>
+    <string name="ostt_error_no_model">In „Offline Speech to Text“ ist kein Modell installiert. Bitte dort eines herunterladen.</string>
+    <string name="ostt_error_busy">„Offline Speech to Text“ ist gerade beschäftigt. Bitte gleich noch einmal versuchen.</string>
+    <string name="ostt_error_timeout">„Offline Speech to Text“ hat nicht geantwortet.</string>
+    <!-- Freihändiger Modus -->
+    <string name="wake_section_title">Freihändig sprechen</string>
+    <string name="settings_cat_wake_desc">Aktivierungswörter statt Aufnahmetaste, auch im Hintergrund</string>
+    <string name="wake_section_hint">Das Ohr-Symbol im Chat schaltet den Modus ein und aus. HermiVoice hört dann auch im Hintergrund und bei ausgeschaltetem Bildschirm auf die Aktivierungswörter. Danach ertönt ein kurzer Ton: erst dann sprechen. Nach etwa 1,5 Sekunden Stille wird die Nachricht gesendet, ein kurzer heller Ton bestätigt es. Ein tiefer, abfallender Ton heißt: nichts verstanden. Während die App auf eine Antwort wartet, hört sie nicht zu.\n\nDas Zuhören läuft nur auf dem Gerät, braucht aber zusätzlichen Akku. Wird die App aus der Übersicht entfernt, endet es und beginnt beim nächsten Öffnen wieder.</string>
+    <string name="wake_phrases_label">Aktivierungswörter (eines je Zeile)</string>
+    <string name="wake_phrases_hint">Nur englische Wörter. Zwei bis drei Wörter funktionieren am besten; kurze oder alltägliche lösen öfter versehentlich aus.</string>
+    <string name="wake_screen_label">Bildschirm beim Sprechen einschalten (OSTT)</string>
+    <string name="wake_screen_hint">Bei ausgeschaltetem Bildschirm bremst Android die OSTT-App stark: Der Text kommt dann erst nach rund 10 Sekunden. Deshalb geht der Bildschirm nach dem Aktivierungswort an, bis die Nachricht gesendet ist. Die eingebaute Spracherkennung braucht das nicht.</string>
+    <string name="interrupt_label">Vorlesen durch Sprechen unterbrechen</string>
+    <string name="interrupt_hint">Einfach hineinsprechen: Das Vorlesen stoppt und das Gesagte wird zur nächsten Nachricht. Über den Lautsprecher etwa so laut sprechen, wie die Stimme der App am Telefon klingt; in den ersten 2 bis 3 Sekunden und kurz nach jedem neuen Satz reagiert sie eventuell noch nicht. Unterbricht sie sich selbst, leiser stellen, Kopfhörer benutzen oder hier ausschalten.</string>
+    <string name="follow_up_label">Weitersprechen ohne Aktivierungswort (Sekunden)</string>
+    <string name="follow_up_hint">Nach einer Antwort (und dem Vorlesen) hört HermiVoice so lange weiter zu: Nach dem Ton einfach weitersprechen. Danach ist wieder das Aktivierungswort nötig. 0 schaltet das aus, höchstens 60. Auch Gespräche oder ein Fernseher in der Nähe können in dieser Zeit als Nachricht gesendet werden.</string>
+    <string name="wake_save">Speichern</string>
+    <string name="wake_saved">Gespeichert: %1$s</string>
+    <string name="wake_unknown_words">Nicht gespeichert. Aussprache unbekannt: %1$s. Bitte andere englische Wörter wählen.</string>
+    <string name="wake_turn_on">Freihändiges Sprechen einschalten</string>
+    <string name="wake_turn_off">Ausschalten</string>
+    <string name="wake_turn_off_description">Freihändiges Sprechen ausschalten</string>
+    <string name="wake_say">Sag „%1$s“</string>
+    <string name="wake_on_notice">Sag „%1$s“, warte auf den Ton und sprich dann.</string>
+    <string name="wake_off_notice">Freihändiges Sprechen aus</string>
+    <string name="wake_unusable_notice">Die Aktivierungswörter lassen sich nicht verwenden. Bitte in den Einstellungen unter „Freihändig sprechen“ prüfen.</string>
+    <string name="wake_channel_name">Freihändiges Sprechen</string>
+    <string name="wake_notification_title">HermiVoice hört zu</string>
 </resources>

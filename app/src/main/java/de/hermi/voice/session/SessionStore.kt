@@ -16,7 +16,9 @@ import java.util.UUID
 data class ChatMessage(
     val role: String,
     val content: String,
-    val timestamp: Long
+    val timestamp: Long,
+    /** Modell, das geantwortet hat: null = unbekannt, leer = Modellvorgabe des Gateways. */
+    val model: String? = null
 )
 
 /**
@@ -125,7 +127,8 @@ object SessionStore {
                             ChatMessage(
                                 role = h.getString("role"),
                                 content = h.getString("content"),
-                                timestamp = h.optLong("timestamp", createdAt)
+                                timestamp = h.optLong("timestamp", createdAt),
+                                model = if (h.has("model")) h.getString("model") else null
                             )
                         )
                     }
@@ -260,6 +263,7 @@ object SessionStore {
                         .put("role", m.role)
                         .put("content", m.content)
                         .put("timestamp", m.timestamp)
+                        .putOpt("model", m.model)
                 )
             }
             arr.put(

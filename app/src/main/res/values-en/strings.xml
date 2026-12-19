@@ -6,7 +6,7 @@
     <string name="credentials_section_title">Hermes URL and credentials</string>
     <string name="settings_cat_credentials_desc">Server URL, API key, external gateway domain, message prefix</string>
     <string name="settings_cat_bots_desc">Multiple Hermes profiles with their own API key and model selection</string>
-    <string name="settings_cat_stt_desc">Check and update the installed speech recognition</string>
+    <string name="settings_cat_stt_desc">Choose the recognizer (built-in or Offline Speech to Text), update the model</string>
     <string name="settings_cat_chatmodel_desc">Primary model, fallback and test for the answers</string>
     <string name="reasoning_section_title">Reasoning</string>
     <string name="settings_cat_reasoning_desc">Control thinking of local and cloud models (on/off and thinking level)</string>
@@ -185,7 +185,16 @@
     <string name="haptic_feedback_switch_label">Vibration on recording start/stop</string>
     <string name="haptic_feedback_switch_hint">Short pulse at start, longer pulse at stop – confirms the recording without looking at the display.</string>
     <string name="tts_read_answer_label">Read the answer aloud automatically</string>
-    <string name="tts_read_answer_hint">Reads the answer aloud after sending (system-wide speech output). Stops as soon as a new recording starts.</string>
+    <string name="tts_read_answer_hint">Reads every answer aloud, whether you spoke or typed (system-wide speech output). The language is detected automatically; voices come from the installed text-to-speech apps. Stops as soon as a new recording starts or a message is sent. Can also be switched with the speaker icon in the chat. The stop icon next to it only ends the current reading; “Read aloud” below an answer reads it again.</string>
+    <string name="tts_toggle_enable">Turn on read aloud</string>
+    <string name="tts_toggle_disable">Turn off read aloud</string>
+    <string name="tts_stop">Stop reading aloud</string>
+    <string name="tts_read_message">Read aloud</string>
+    <string name="tts_enabled_notice">Answers will be read aloud</string>
+    <string name="tts_disabled_notice">Read aloud off</string>
+    <string name="tts_unavailable_notice">No speech output available. Please set up a text-to-speech engine in the Android settings.</string>
+    <string name="tts_voice_missing">No %1$s voice installed. Using the default voice.</string>
+    <string name="tts_voice_missing_download">No %1$s voice installed. Using the default voice. You can download one in “%2$s”.</string>
     <string name="start_input_mode_label">Voice input at start</string>
     <string name="start_input_mode_hint">When the switch is enabled, the app starts in voice mode (microphone); otherwise in keyboard mode.</string>
     <string name="keyboard_after_answer_label">Keyboard in foreground</string>
@@ -386,4 +395,44 @@
     <string name="update_install_ready_title">Update ready</string>
     <string name="update_install_ready_message">The file was verified via SHA-256. Install now?</string>
     <string name="update_install">Install</string>
+
+    <!-- External speech recognition: the app "Offline Speech to Text" (OSTT) -->
+    <string name="stt_engine_label">Recognition by</string>
+    <string name="stt_engine_builtin">Built-in model</string>
+    <string name="stt_engine_ostt">Offline Speech to Text (app)</string>
+    <string name="stt_engine_ostt_hint">Choose model, languages and dictionary in the Offline Speech to Text app. Recognition stays on the device. The text appears while you speak, about one to two seconds behind depending on the model. HermiVoice\'s microphone gain does not apply here.</string>
+    <string name="ostt_status_ready">Installed and connected</string>
+    <string name="ostt_status_missing">Offline Speech to Text is not installed.</string>
+    <string name="ostt_status_outdated">Offline Speech to Text is too old. Please update it.</string>
+    <string name="ostt_status_android">Offline Speech to Text needs Android 13 or newer to connect.</string>
+    <string name="ostt_open">Open Offline Speech to Text</string>
+    <string name="ostt_install">Open install page</string>
+    <string name="ostt_still_recognizing">Still recognizing the last recording</string>
+    <string name="ostt_error_no_model">No model is installed in Offline Speech to Text. Please download one there.</string>
+    <string name="ostt_error_busy">Offline Speech to Text is busy. Please try again in a moment.</string>
+    <string name="ostt_error_timeout">Offline Speech to Text did not respond.</string>
+    <!-- Hands-free mode -->
+    <string name="wake_section_title">Hands-free</string>
+    <string name="settings_cat_wake_desc">Wake words instead of the record button, also in the background</string>
+    <string name="wake_section_hint">The ear icon in the chat turns this mode on and off. HermiVoice then listens for the wake words, even in the background and with the screen off. After hearing one it plays a short sound: start speaking after that. The message is sent after about 1.5 seconds of silence, confirmed by a short high beep. A low, falling sound means nothing was understood. The app does not listen while it is waiting for an answer.\n\nListening happens only on the device but uses extra battery. Removing the app from the recent apps ends it; it starts again the next time you open the app.</string>
+    <string name="wake_phrases_label">Wake words (one per line)</string>
+    <string name="wake_phrases_hint">English words only. Phrases of two or three words work best; short or common ones trigger by accident more often.</string>
+    <string name="wake_screen_label">Turn the screen on while you speak (OSTT)</string>
+    <string name="wake_screen_hint">With the screen off, Android slows the OSTT app down a lot: the text then takes about 10 seconds. So the screen turns on after the wake words until the message is sent. The built-in speech recognition does not need this.</string>
+    <string name="interrupt_label">Interrupt reading aloud by speaking</string>
+    <string name="interrupt_hint">Just start talking: reading stops and what you say becomes the next message. On the loudspeaker, speak about as loud as the app’s voice sounds at the phone; during the first 2 to 3 seconds and briefly after each new sentence it may not react yet. If it interrupts itself, lower the volume, use headphones, or turn this off.</string>
+    <string name="follow_up_label">Keep talking without the wake words (seconds)</string>
+    <string name="follow_up_hint">After an answer (and reading it aloud), HermiVoice keeps listening for this long: just speak after the sound. After that the wake words are needed again. 0 turns this off, 60 is the maximum. Other people talking or a TV nearby can also be sent as a message during this time.</string>
+    <string name="wake_save">Save</string>
+    <string name="wake_saved">Saved: %1$s</string>
+    <string name="wake_unknown_words">Not saved. Unknown pronunciation: %1$s. Please choose other English words.</string>
+    <string name="wake_turn_on">Turn on hands-free mode</string>
+    <string name="wake_turn_off">Turn off</string>
+    <string name="wake_turn_off_description">Turn off hands-free mode</string>
+    <string name="wake_say">Say “%1$s”</string>
+    <string name="wake_on_notice">Say “%1$s”, wait for the sound, then speak.</string>
+    <string name="wake_off_notice">Hands-free mode off</string>
+    <string name="wake_unusable_notice">The wake words can’t be used. Please check them in the settings under “Hands-free”.</string>
+    <string name="wake_channel_name">Hands-free mode</string>
+    <string name="wake_notification_title">HermiVoice is listening</string>
 </resources>

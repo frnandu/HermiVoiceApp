@@ -11,5 +11,7 @@ data class RecordingParams(
     val silenceBlocks: Int,
     val maxTailBlocks: Int,
     val silenceFactor: Float,
-    val silenceFloorAbs: Float
+    val silenceFloorAbs: Float,
+    /** false = unverändertes Mikrofonsignal, ohne Verstärkung und Soft-Clipping. */
+    val amplify: Boolean = true
 )

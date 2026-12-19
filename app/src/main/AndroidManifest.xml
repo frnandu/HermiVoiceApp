@@ -7,9 +7,20 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Installation der per SHA-256 geprüften Update-APK (Android 8+). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <!-- Android 11+ (Package Visibility): ohne diese Deklaration findet
+         TextToSpeech die installierte Sprachausgabe-Engine nicht. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <!-- Externe Spracherkennung (App „Offline Speech to Text“). -->
+        <package android:name="app.offlinespeechtotext" />
+    </queries>
 
     <application
         android:name=".HermiApp"
@@ -75,6 +86,12 @@
             android:name=".StreamKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Freihändiger Modus: hört im Hintergrund auf die Aktivierungswörter. -->
+        <service
+            android:name=".wake.WakeWordService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <activity
             android:name=".SettingsActivity"
             android:exported="false"
@@ -97,6 +114,11 @@
             android:name=".settings.SttModelActivity"
             android:exported="false"
             android:parentActivityName=".SettingsActivity" />
+        <activity
+            android:name=".settings.HandsFreeActivity"
+            android:exported="false"
+            android:parentActivityName=".SettingsActivity"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".settings.ChatModelActivity"
             android:exported="false"

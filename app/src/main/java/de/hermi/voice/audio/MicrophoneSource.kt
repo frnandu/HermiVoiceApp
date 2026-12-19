@@ -137,7 +137,8 @@ class MicrophoneSource : AudioSource {
                 // leises Signal wird bis zu `gain` angehoben, lautes greift
                 // sanft in die Sättigung, ohne klickende Verzerrung.
                 for (i in 0 until n) {
-                    floatBuf[i] = tanh(shortBuf[i] / 32767.0f * gain)
+                    val raw = shortBuf[i] / 32767.0f
+                    floatBuf[i] = if (p.amplify) tanh(raw * gain) else raw
                 }
                 onSamples(floatBuf.copyOf(n))
                 // Lautstärke für UI-Feedback (0..1) bleibt verstärkt (sichtbar).

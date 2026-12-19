@@ -39,6 +39,15 @@ class SessionController(private val chatSender: ChatSender) {
         /** Gleiche Konversation = gleiche Rollen-/Inhaltsfolge. Zeitstempel zählen
          *  bewusst NICHT: lokale (Sendezeit) und Server-Zeitstempel weichen immer ab
          *  und würden sonst bei jedem Abgleich einen Override samt Neuzeichnen auslösen. */
+        /** Der Server nennt das Modell nicht: aus den gleichen lokalen Nachrichten übernehmen. */
+        fun keepModels(server: List<ChatMessage>, local: List<ChatMessage>): List<ChatMessage> {
+            val known = local.filter { it.model != null }.toMutableList()
+            return server.map { m ->
+                val i = known.indexOfFirst { it.role == m.role && it.content.trim() == m.content.trim() }
+                if (i < 0) m else m.copy(model = known.removeAt(i).model)
+            }
+        }
+
         fun sameConversation(a: List<ChatMessage>, b: List<ChatMessage>): Boolean {
             if (a.size != b.size) return false
             for (i in a.indices) {

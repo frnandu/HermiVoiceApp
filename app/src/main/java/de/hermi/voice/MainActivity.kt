@@ -84,6 +84,16 @@ import de.hermi.voice.session.SessionController
 import de.hermi.voice.ui.MarkdownFormatter
 import de.hermi.voice.session.SessionStore
 import de.hermi.voice.stt.ModelManager
+import de.hermi.voice.stt.Ostt
+import de.hermi.voice.stt.OsttDictation
+import de.hermi.voice.wake.BargeInSource
+import de.hermi.voice.wake.Chime
+import de.hermi.voice.wake.ScreenWake
+import de.hermi.voice.wake.SpeechEndDetector
+import de.hermi.voice.wake.WakeModel
+import de.hermi.voice.wake.WakePhrases
+import de.hermi.voice.wake.WakeWordService
+import de.hermi.voice.stt.OsttSession
 import de.hermi.voice.stt.SherpaRecognizer
 import de.hermi.voice.update.UpdateManager
 import de.hermi.voice.tts.SpeechOutput
@@ -131,7 +141,9 @@ class MainActivity : AppCompatActivity() {
     // überlappende Requests, die sich gegenseitig die Historie überschreiben.
     @Volatile private var gatewaySyncRunning = false
 
-    private val audioSource: AudioSource = MicrophoneSource()
+    private val microphone = MicrophoneSource()
+    /** Quelle der aktuellen Aufnahme: das Mikrofon oder die Unterbrechung ([bargeIn]). */
+    private var audioSource: AudioSource = microphone
 
     // Zielgröße (px) für eigene Avatar-Bilder; reicht für die kleinen Avatare
     // im Chat aus und bleibt speicherschonend.
@@ -141,6 +153,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var recognizer: SherpaRecognizer? = null
     /** Läuft gerade ein Modell-Aufbau im Hintergrund? Verhindert parallele Ladevorgänge. */
     @Volatile private var recognizerLoading = false
+    /** Laufende Erkennung über OSTT (null = keine); lebt bis zum Ergebnis. Nur Main-Thread. */
+    private var osttSession: OsttDictation? = null
     @Volatile private var recording = false
     /** Einmal-Hinweis „Zugangsdaten nicht mehr entschlüsselbar“ (Bugfix 1.0.1). */
     private var secretWarningShown = false
@@ -159,10 +173,10 @@ class MainActivity : AppCompatActivity() {
     // dazu, den Stream abzubrechen, wenn genau diese Session gelöscht wird.
     @Volatile private var activeStreamSessionId: String? = null
 
-    // Systemweite Sprachausgabe der Antwort. Wird nur nach einer Mikrofon-
-    // Eingabe gestartet (fromVoice) und nur, wenn der Nutzer den TTS-Toggle
-    // eingeschaltet hat (config.ttsReadAnswer). Erst in onCreate befüllt,
-    // damit applicationContext sicher existiert.
+    // Systemweite Sprachausgabe der Antwort. Spricht nur, wenn der Nutzer das
+    // Vorlesen eingeschaltet hat (config.ttsReadAnswer, umschaltbar über ttsToggle
+    // oder die Einstellungen). Erst in onCreate befüllt, damit applicationContext
+    // sicher existiert.
     private var speechOutput: SpeechOutput? = null
 
     // Proaktive Benachrichtigungs-Berechtigung (Android 13+): Wird beim App-Start
@@ -196,6 +210,44 @@ class MainActivity : AppCompatActivity() {
     /** Zeitpunkt (uptime) des letzten Touchs auf eine Nachrichten-Bubble (Fokus-Wächter). */
     private var lastBubbleTouchTime = 0L
     private lateinit var keyboardToggle: ImageButton
+    private lateinit var ttsToggle: ImageButton
+    private lateinit var ttsStop: ImageButton
+    private lateinit var wakeToggle: ImageButton
+
+    // Freihändiger Modus (siehe WakeWordService). Nur Main-Thread, außer [handsFreeTake].
+    private val wakeHandler = Handler(Looper.getMainLooper())
+    private val resumeListening = object : Runnable {
+        override fun run() {
+            if (!followUpPending || !WakeWordService.isRunning || !canListenForWakeWord()) {
+                WakeWordService.setListening(canListenForWakeWord())
+            } else if (speechOutput?.isBusy == true) {
+                // Antwort ist da, das Vorlesen beginnt aber erst noch.
+                wakeHandler.postDelayed(this, 100L)
+            } else {
+                listenHandsFree(followUp = true)
+            }
+        }
+    }
+    /** Auf eine freihändige Frage folgt die Antwort: Danach einmal ohne Aktivierungswort
+     *  zuhören, damit ein Gespräch möglich ist. */
+    private var followUpPending = false
+    /** Hört während des Vorlesens mit, ob der Nutzer hineinspricht. */
+    private var bargeIn: BargeInSource? = null
+    /** Hat das Vorlesen unterbrochen und puffert, bis die Aufnahme beginnen kann. */
+    private var interruption: BargeInSource? = null
+    private var speaking = false
+    private var state = State.READY
+    /** Laufende Aufnahme nach einem Aktivierungswort; sie endet von selbst (null = keine). */
+    @Volatile private var handsFreeTake: HandsFreeTake? = null
+    /** Die laufende Nachricht kam freihändig: ihr Ausgang wird mit einem Ton gemeldet. */
+    private var reportWithSound = false
+    private val screenWake by lazy { ScreenWake(applicationContext) }
+    private val leaveInBackground = object : androidx.activity.OnBackPressedCallback(false) {
+        // „Zurück“ würde die Activity beenden und damit auch das Zuhören.
+        override fun handleOnBackPressed() { moveTaskToBack(true) }
+    }
+    /** Zuletzt angezeigter Stand von [ttsToggle]. */
+    private var ttsToggleShown = false
     private lateinit var sendButton: ImageButton
     private lateinit var pasteButton: ImageButton
 
@@ -276,12 +328,19 @@ class MainActivity : AppCompatActivity() {
         maybeRequestNotificationPermission()
 
         // Sprachausgabe-Engine initialisieren (Ownership der System-TTS-Quelle).
-        speechOutput = SpeechOutput(this)
+        speechOutput = SpeechOutput(this, onVoiceMissing = { locale, downloadIn ->
+            val language = locale.getDisplayLanguage(AppLocale.effectiveLocale(this))
+            val notice = if (downloadIn != null) getString(R.string.tts_voice_missing_download, language, downloadIn)
+                else getString(R.string.tts_voice_missing, language)
+            Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+        }, onSpeakingChanged = { speaking ->
+            ttsStop.visibility = if (speaking) View.VISIBLE else View.GONE
+            this.speaking = speaking
+            setState(state)
+        })
         // Aufnahme-Feintuning (Tail/Stille/Gain) aktuell aus den Einstellungen übernehmen.
         // Wird vor jedem Start erneut gesetzt, damit manuelle Änderungen LIVE greifen.
-        if (audioSource is MicrophoneSource) {
-            (audioSource as MicrophoneSource).params = config.recordingParams()
-        }
+        microphone.params = config.recordingParams()
         statusDot = findViewById(R.id.statusDot)
         statusText = findViewById(R.id.statusText)
         statusModel = findViewById(R.id.statusModel)
@@ -307,6 +366,20 @@ class MainActivity : AppCompatActivity() {
         inputField = findViewById(R.id.inputField)
         keyboardToggle = findViewById(R.id.keyboardToggle)
         botSpinner = findViewById(R.id.botSpinner)
+        ttsToggle = findViewById(R.id.ttsToggle)
+        ttsToggle.setOnClickListener { toggleReadAloud() }
+        ttsStop = findViewById(R.id.ttsStop)
+        ttsStop.setOnClickListener { speechOutput?.stop() }
+        wakeToggle = findViewById(R.id.wakeToggle)
+        wakeToggle.setOnClickListener { toggleHandsFree() }
+        onBackPressedDispatcher.addCallback(this, leaveInBackground)
+        WakeWordService.onWake = ::onWakeWord
+        WakeWordService.onTurnedOff = ::syncHandsFree
+        WakeWordService.onUnusable = {
+            Toast.makeText(this, R.string.wake_unusable_notice, Toast.LENGTH_LONG).show()
+            config.handsFree = false
+            syncHandsFree()
+        }
 
         restoreSessionState()
 
@@ -419,7 +492,8 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         // Läuft eine Aufnahme, beim Verlassen der App sauber beenden: Das Mikrofon
         // darf nicht im Hintergrund weiter belegt bleiben (Datenschutz/Akku).
-        if (recording) stopRecording()
+        // Ausnahme: freihändige Aufnahme, dafür läuft der Mikrofon-Vordergrunddienst.
+        if (recording && handsFreeTake == null) stopRecording()
         // Beim Verlassen der App den Stand garantiert auf die Platte bringen (der Prozess
         // kann im Hintergrund jederzeit beendet werden). Asynchron: Die Serialisierung
         // läuft im Hintergrund-Thread — ein synchroner Save hätte bei großen Beständen
@@ -449,6 +523,10 @@ class MainActivity : AppCompatActivity() {
             recreate()
             return
         }
+        // Vorlesen kann in den Einstellungen umgeschaltet worden sein.
+        updateTtsToggle()
+        // Der Dienst darf nur bei sichtbarer App starten; übernimmt auch neue Wörter.
+        syncHandsFree()
         // Chat-Hintergrund (Standard-Einfärbung / Verlauf / Bild) aus den
         // Einstellungen übernehmen.
         applyChatBackground()
@@ -462,6 +540,11 @@ class MainActivity : AppCompatActivity() {
         // Bot-Liste/Active-Auswahl frisch aus den Einstellungen übernehmen
         // (falls dort Bots geändert, hinzugefügt oder gelöscht wurden).
         if (::botSpinner.isInitialized) rebuildBotSpinner()
+        // Externe Spracherkennung: kein eigenes Modell laden oder herunterladen.
+        if (config.useOstt) {
+            if (!recording && osttSession == null && !isStreaming()) setState(State.READY)
+            return
+        }
         // Läuft gerade ein Download, diesen NICHT durch ein erneutes onResume
         // stören (z.B. wenn der Mikrofon-Berechtigungsdialog schließt und den
         // Fokus zurückgibt): weder den Status-Text überschreiben noch einen
@@ -477,6 +560,254 @@ class MainActivity : AppCompatActivity() {
             // Konversation vorn nicht zusätzlich belegen.
             downloadModelInBackground()
         }
+    }
+
+    /** Schaltet das Vorlesen der Antworten direkt im Chat um. */
+    private fun toggleReadAloud() {
+        val enabled = !config.ttsReadAnswer
+        config.ttsReadAnswer = enabled
+        updateTtsToggle()
+        val notice = when {
+            !enabled -> R.string.tts_disabled_notice
+            speechOutput?.isUnavailable == true -> R.string.tts_unavailable_notice
+            else -> R.string.tts_enabled_notice
+        }
+        Toast.makeText(this, notice, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleHandsFree() {
+        if (!config.handsFree && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        config.handsFree = !config.handsFree
+        syncHandsFree()
+        val notice = if (config.handsFree) getString(R.string.wake_on_notice, wakePhrasesLabel())
+            else getString(R.string.wake_off_notice)
+        Toast.makeText(this, notice, Toast.LENGTH_LONG).show()
+    }
+
+    /** Gleicht Dienst und Anzeige mit der Einstellung ab. */
+    private fun syncHandsFree() {
+        val enabled = config.handsFree && ContextCompat.checkSelfPermission(
+            this, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (enabled) WakeWordService.start(this) else WakeWordService.stop(this)
+        if (!enabled) followUpPending = false
+        leaveInBackground.isEnabled = enabled
+        wakeToggle.imageTintList = android.content.res.ColorStateList.valueOf(
+            if (enabled) themeAccent() else getColor(R.color.text_secondary)
+        )
+        wakeToggle.contentDescription =
+            getString(if (enabled) R.string.wake_turn_off_description else R.string.wake_turn_on)
+        setState(state)
+    }
+
+    private fun wakePhrasesLabel() = WakePhrases.parse(config.wakePhrases).joinToString(" / ")
+
+    private fun canListenForWakeWord() = config.handsFree && !recording && !isStreaming() && !speaking &&
+        interruption == null &&
+        state in setOf(State.READY, State.SENT, State.ERROR)
+
+    /** Gibt das Mikrofon sofort frei, hört aber erst nach einer kurzen Ruhe wieder zu
+     *  (Nachhall der Sprachausgabe, Lücke zwischen Antwort und Vorlesen). */
+    private fun updateWakeListening() {
+        wakeHandler.removeCallbacks(resumeListening)
+        // Im Gespräch kürzer, denn die Rückfrage kommt oft sofort.
+        if (canListenForWakeWord()) wakeHandler.postDelayed(resumeListening, if (followUpPending) 250L else 700L)
+        else WakeWordService.setListening(false)
+    }
+
+    private fun onWakeWord() {
+        if (!canListenForWakeWord()) {
+            updateWakeListening()
+            return
+        }
+        listenHandsFree(followUp = false)
+    }
+
+    /** Solange vorgelesen wird, lässt sich die App durch Hineinsprechen unterbrechen. */
+    private fun updateBargeIn() {
+        val wanted = speaking && !recording && interruption == null &&
+            config.handsFree && config.interruptReading && WakeWordService.isRunning
+        if (wanted == (bargeIn != null)) return
+        bargeIn?.close()
+        bargeIn = null
+        val echo = speechOutput?.echo
+        if (!wanted || echo == null) return
+        lateinit var source: BargeInSource
+        source = BargeInSource(
+            applicationContext, amplify = !config.useOstt, echo = echo,
+            playing = { speechOutput?.isAudible == true },
+            onSpeech = { runOnUiThread { onBargeIn(source) } }
+        )
+        bargeIn = source
+        source.listen()
+    }
+
+    private fun onBargeIn(source: BargeInSource) {
+        if (bargeIn !== source) return // inzwischen beendet
+        bargeIn = null
+        interruption = source
+        speechOutput?.stop()
+        // Kommt die Antwort noch herein, endet sie hier; der empfangene Text bleibt stehen.
+        activeStreamCancel?.let {
+            it.keepPartial = true
+            it.cancel()
+        }
+        recordInterruption()
+    }
+
+    /** Nimmt die Unterbrechung auf, sobald die abgebrochene Antwort abgeschlossen ist. */
+    private fun recordInterruption() {
+        val source = interruption ?: return
+        if (isStreaming() || state == State.SENDING) {
+            wakeHandler.postDelayed(::recordInterruption, 50L)
+            return
+        }
+        interruption = null
+        if (recording) source.close() else listenHandsFree(followUp = false, source)
+    }
+
+    /** Nimmt freihändig auf: nach dem Aktivierungswort, als Rückfrage auf eine Antwort oder
+     *  als Unterbrechung ([interruption], der Nutzer spricht schon). */
+    private fun listenHandsFree(followUp: Boolean, interruption: BargeInSource? = null) {
+        var toneEnd = 0L
+        if (interruption == null) {
+            Chime.LISTENING.play()
+            toneEnd = SystemClock.elapsedRealtime() + Chime.LISTENING.durationMs + 120
+        }
+        startRecording(HandsFreeTake(toneEnd, followUp), interruption ?: microphone)
+        if (!recording) interruption?.close()
+        if (recording) {
+            if (!followUp) wakeScreenForOstt()
+        } else {
+            // Nicht gestartet (z. B. Erkenner fehlt): weiter zuhören.
+            updateWakeListening()
+        }
+    }
+
+    private fun wakeScreenForOstt() {
+        if (config.useOstt && config.wakeScreen) screenWake.acquire()
+    }
+
+    /**
+     * Beendet eine freihändige Aufnahme, sobald die Nachricht zu Ende gesprochen ist.
+     * Eine Rückfrage ([followUp]) ist nicht angekündigt: Sie geht erst an die Erkennung,
+     * wenn wirklich jemand spricht.
+     */
+    private inner class HandsFreeTake(private val toneEnd: Long, private val followUp: Boolean) {
+        private val vad = WakeModel.vad(applicationContext)
+        private val detector =
+            if (followUp) SpeechEndDetector(config.followUpSeconds, minSpeech = 6, vad::compute)
+            else SpeechEndDetector(speechProbability = vad::compute)
+        private var done = false
+        /** Die letzte Sekunde vor der Rückfrage, damit ihr Anfang nicht fehlt. */
+        private val before = ArrayDeque<FloatArray>()
+
+        /** Wartet noch auf eine Rückfrage. */
+        @Volatile var waiting = followUp
+            private set
+        @Volatile private var takenOver = false
+
+        /** Die Aufnahmetaste übernimmt: Ab jetzt endet die Aufnahme mit dem Loslassen. */
+        fun takeOver() {
+            takenOver = true
+            waiting = false
+        }
+
+        /** Auf dem Audio-Thread. Liefert, was an die Erkennung gehen soll (null = nichts). */
+        fun accept(samples: FloatArray): FloatArray? {
+            if (takenOver) return samples
+            if (SystemClock.elapsedRealtime() < toneEnd) return null
+            if (done) return samples.takeUnless { waiting }
+            val result = detector.accept(samples)
+            var audio: FloatArray? = samples
+            if (waiting) {
+                before.addLast(samples)
+                if (before.size > 10) before.removeFirst()
+                audio = null
+                if (detector.spoke) {
+                    waiting = false
+                    audio = FloatArray(before.sumOf { it.size })
+                    var pos = 0
+                    for (b in before) { b.copyInto(audio, pos); pos += b.size }
+                    before.clear()
+                    runOnUiThread { if (handsFreeTake === this) wakeScreenForOstt() }
+                }
+            }
+            if (result != SpeechEndDetector.Result.CONTINUE) {
+                done = true
+                runOnUiThread {
+                    if (handsFreeTake !== this) return@runOnUiThread
+                    if (result == SpeechEndDetector.Result.FINISHED) stopRecording() else discardRecording()
+                }
+            }
+            return audio
+        }
+    }
+
+    /** Nach dem Aktivierungswort kam nichts: verwerfen statt Stille erkennen zu lassen
+     *  (manche Modelle erfinden dabei Text). */
+    private fun discardRecording() {
+        osttSession?.cancel()
+        osttSession = null
+        val stream = synchronized(recognizerLock) { streamRef.also { streamRef = null } }
+        abortRecording {
+            synchronized(recognizerLock) { if (!recognizerReleased) stream?.release() }
+        }
+        removeLiveMessage()
+        setState(State.READY)
+        reportHandsFree(sent = false)
+    }
+
+    /** Beendet das Warten auf eine Rückfrage still, weil der Nutzer etwas anderes tut. */
+    private fun endFollowUpWait() {
+        followUpPending = false
+        if (handsFreeTake?.waiting != true) return
+        reportWithSound = false
+        discardRecording()
+    }
+
+    /** Meldet einmal je freihändiger Nachricht hörbar, ob sie gesendet wurde. */
+    private fun reportHandsFree(sent: Boolean) {
+        if (!reportWithSound) return
+        reportWithSound = false
+        screenWake.release()
+        followUpPending = sent && config.followUpSeconds > 0
+        (if (sent) Chime.SENT else Chime.NOT_HEARD).play()
+    }
+
+    /** Liest eine Antwort aus dem Verlauf (erneut) vor, auch bei ausgeschaltetem
+     *  automatischem Vorlesen. */
+    private fun readAgain(msg: ChatMessage) {
+        endFollowUpWait()
+        // Während einer Aufnahme würde das Mikrofon die Stimme mitschneiden.
+        if (recording) return
+        if (speechOutput?.isUnavailable == true) {
+            Toast.makeText(this, R.string.tts_unavailable_notice, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val history = activeSession.history
+        val question = history.take(maxOf(0, history.indexOfFirst { it === msg }))
+            .lastOrNull { it.role == "user" }?.content.orEmpty()
+        speechOutput?.speak(msg.content, question)
+    }
+
+    /** Gleicht das Lautsprecher-Symbol mit der Einstellung ab; wurde das Vorlesen
+     *  ausgeschaltet, verstummt auch eine noch laufende Wiedergabe sofort. */
+    private fun updateTtsToggle() {
+        val enabled = config.ttsReadAnswer
+        ttsToggle.setImageResource(if (enabled) R.drawable.ic_volume_up else R.drawable.ic_volume_off)
+        ttsToggle.imageTintList = ContextCompat.getColorStateList(
+            this, if (enabled) R.color.text_primary else R.color.text_secondary
+        )
+        ttsToggle.contentDescription =
+            getString(if (enabled) R.string.tts_toggle_disable else R.string.tts_toggle_enable)
+        if (ttsToggleShown && !enabled) speechOutput?.stop()
+        ttsToggleShown = enabled
     }
 
     private fun downloadModelInBackground() {
@@ -638,6 +969,10 @@ class MainActivity : AppCompatActivity() {
                         // Kein isPressed/Selector mehr – direkter Drawable-Tausch
                         // (v1.18), damit die Farbe deterministisch folgt.
                         view.setBackgroundResource(R.drawable.record_button_pressed)
+                        handsFreeTake?.let {
+                            it.takeOver()
+                            handsFreeTake = null
+                        }
                         startRecording()
                         true
                     }
@@ -758,7 +1093,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startRecording() {
+    /** [take] gehört zu einer freihändigen Aufnahme, null = Aufnahmetaste. */
+    private fun startRecording(take: HandsFreeTake? = null, source: AudioSource = microphone) {
         if (recording) return
         // Berechtigung kann zur Laufzeit entzogen worden sein; ohne Prüfung bliebe
         // AudioRecord uninitialisiert und die UI hinge in LISTENING.
@@ -768,8 +1104,16 @@ class MainActivity : AppCompatActivity() {
             micPermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
+        val useOstt = config.useOstt
+        if (useOstt) {
+            if (osttSession != null) {
+                Toast.makeText(this, R.string.ostt_still_recognizing, Toast.LENGTH_SHORT).show()
+                return
+            }
+            osttProblem()?.let { addSystemNotice(it); return }
+        }
         val rec = recognizer
-        if (rec == null) {
+        if (!useOstt && rec == null) {
             // Modell wird gerade im Hintergrund geladen (Bugfix 1.0.1): nicht still
             // ignorieren, sondern kurz informieren.
             if (recognizerLoading) addSystemNotice(getString(R.string.model_loading_notice))
@@ -782,6 +1126,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         recording = true
+        followUpPending = false
+        audioSource = source
+        handsFreeTake = take
+        reportWithSound = take != null
         setState(State.LISTENING)
         recordButton.text = getString(R.string.hold_to_talk)
         // Sprachausgabe stoppen: eine neue Aufnahme bricht eine evtl. noch
@@ -793,14 +1141,19 @@ class MainActivity : AppCompatActivity() {
         // laufend mit dem Zwischenergebnis aktualisiert wird.
         liveText = addLiveMessage(chatLabel(true))
 
+        if (useOstt || rec == null) {
+            startOsttRecording()
+            return
+        }
         val stream = rec.createStream()
         streamRef = stream
         val recRef = rec
-        (audioSource as MicrophoneSource).params = config.recordingParams()
+        microphone.params = config.recordingParams()
         audioSource.gain = config.micGain
         try {
             audioSource.start(
-                onSamples = { samples ->
+                onSamples = onSamples@{ samples ->
+                    val audio = (if (take == null) samples else take.accept(samples)) ?: return@onSamples
                     // Bugfix 1.0.1: feed()/partialResult() greifen auf native
                     // sherpa-onnx-Objekte zu. Freigegeben werden Recognizer und Stream
                     // unter recognizerLock (Erkennungs-Ende, onDestroy) — deshalb laufen
@@ -811,7 +1164,7 @@ class MainActivity : AppCompatActivity() {
                     synchronized(recognizerLock) {
                         if (!recognizerReleased && streamRef === stream) {
                             try {
-                                recRef.feed(stream, samples)
+                                recRef.feed(stream, audio)
                                 if (recording) {
                                     val p = recRef.partialResult(stream)
                                     if (p.isNotBlank()) partial = p
@@ -828,21 +1181,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     partial?.let { p -> runOnUiThread { liveText?.text = p } }
                 },
-                onAmplitude = { amp ->
-                    // Nur waehrend der AKTIVEN Aufnahme pulsieren lassen. Der Audio-Tail
-                    // (Stille-Nachlauf nach Loslassen) liefert weiter onAmplitude-Callbacks;
-                    // ohne Guard wuerde er alpha erneut auf ~0.55 druecken und der Button
-                    // bliebe nach dem Loslassen dunkel (Bug Punkt 8, Root-Cause bestaetigt).
-                    if (recording) {
-                        runOnUiThread { recordButton.alpha = 0.55f + amp * 0.45f }
-                    }
-                }
+                onAmplitude = ::showAmplitude
             )
         } catch (e: Exception) {
             // Mikrofon nicht startbar (belegt, Berechtigung weg, Init-Fehler): UI und
             // native Ressourcen sauber zurücksetzen, statt in LISTENING zu hängen.
             android.util.Log.e("HermiVoice", "Mikrofon-Start fehlgeschlagen", e)
             recording = false
+            handsFreeTake = null
             synchronized(recognizerLock) {
                 if (!recognizerReleased) {
                     try { stream.release() } catch (_: Exception) {}
@@ -852,18 +1198,133 @@ class MainActivity : AppCompatActivity() {
             recordButton.alpha = 1f
             removeLiveMessage()
             setState(State.ERROR)
+            reportHandsFree(sent = false)
             addMessage(isUser = false, label = getString(R.string.app_name), text = getString(R.string.mic_start_failed, e.message ?: ""))
         }
+    }
+
+    private fun showAmplitude(amp: Float) {
+        // Nur waehrend der AKTIVEN Aufnahme pulsieren lassen. Der Audio-Tail
+        // (Stille-Nachlauf nach Loslassen) liefert weiter onAmplitude-Callbacks;
+        // ohne Guard wuerde er alpha erneut auf ~0.55 druecken und der Button
+        // bliebe nach dem Loslassen dunkel (Bug Punkt 8, Root-Cause bestaetigt).
+        if (recording) {
+            runOnUiThread { recordButton.alpha = 0.55f + amp * 0.45f }
+        }
+    }
+
+    /** Grund, warum OSTT gerade nicht nutzbar ist, oder null. */
+    private fun osttProblem(): String? = when (Ostt.status(this)) {
+        Ostt.Status.READY -> null
+        Ostt.Status.ANDROID_TOO_OLD -> getString(R.string.ostt_status_android)
+        Ostt.Status.NOT_INSTALLED -> getString(R.string.ostt_status_missing)
+        Ostt.Status.OUTDATED -> getString(R.string.ostt_status_outdated)
+    }
+
+    /** Aufnahme mit OSTT als Erkenner: Das Mikrofon bleibt hier, das Audio geht
+     *  unverstärkt an OSTT. */
+    private fun startOsttRecording() {
+        liveText?.text = "…"
+        try {
+            val component = Ostt.component(this) ?: throw IllegalStateException(getString(R.string.ostt_status_missing))
+            val tuning = config.recordingParams()
+            val session = OsttDictation(
+                applicationContext, component, tuning.silenceFactor, tuning.silenceFloorAbs,
+                onPartial = { liveText?.text = it },
+                onResult = { text ->
+                    osttSession = null
+                    onSpeechRecognized(text)
+                },
+                onFailure = ::onOsttError
+            )
+            osttSession = session
+            // Den langen Nachlauf braucht nur der eingebaute Streaming-Decoder; hier
+            // genügt das noch im Mikrofonpuffer steckende Satzende.
+            microphone.params = tuning.copy(
+                amplify = false,
+                minTailBlocks = minOf(tuning.minTailBlocks, 3),
+                silenceBlocks = minOf(tuning.silenceBlocks, 2),
+                maxTailBlocks = minOf(tuning.maxTailBlocks, 10)
+            )
+            val take = handsFreeTake
+            audioSource.start(
+                onSamples = { samples ->
+                    (if (take == null) samples else take.accept(samples))?.let(session::write)
+                },
+                onAmplitude = ::showAmplitude
+            )
+        } catch (e: Exception) {
+            android.util.Log.e("HermiVoice", "Aufnahme für OSTT fehlgeschlagen", e)
+            osttSession?.cancel()
+            osttSession = null
+            abortRecording()
+            removeLiveMessage()
+            setState(State.ERROR)
+            reportHandsFree(sent = false)
+            addMessage(isUser = false, label = getString(R.string.app_name), text = getString(R.string.mic_start_failed, e.message ?: ""))
+        }
+    }
+
+    private fun onOsttError(code: Int) {
+        android.util.Log.w("HermiVoice", "OSTT-Fehler: $code")
+        osttSession = null
+        removeLiveMessage()
+        setState(State.ERROR)
+        reportHandsFree(sent = false)
+        val reason = when (code) {
+            android.speech.SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> getString(R.string.ostt_error_no_model)
+            android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> getString(R.string.ostt_error_busy)
+            OsttSession.ERROR_TIMEOUT -> getString(R.string.ostt_error_timeout)
+            else -> "Offline Speech to Text, Code $code"
+        }
+        addMessage(
+            isUser = false, label = getString(R.string.app_name),
+            text = getString(R.string.error_recognition_failed, reason)
+        )
+    }
+
+    /** Beendet eine noch laufende Aufnahme, ohne sie auszuwerten. */
+    private fun abortRecording(onStopped: () -> Unit = {}) {
+        if (!recording) return
+        recording = false
+        handsFreeTake = null
+        recordButton.alpha = 1f
+        audioSource.stop(onStopped)
+    }
+
+    /** Fertig erkannter Text (beide Erkenner): Live-Vorschau ersetzen und senden. */
+    private fun onSpeechRecognized(text: String) {
+        removeLiveMessage()
+        if (text.isBlank()) {
+            setState(State.READY)
+            reportHandsFree(sent = false)
+            return
+        }
+        maybeAutoResetSession()
+        val bubble = addMessage(
+            isUser = true,
+            label = chatLabel(true),
+            text = text,
+            showSeparator = (activeSession.history.lastOrNull()?.role == "assistant")
+        )
+        sendText(text, bubble)
+        // Sonst hat sendText abgelehnt (z. B. fehlen Zugangsdaten).
+        reportHandsFree(sent = state == State.SENDING)
     }
 
     private fun stopRecording() {
         if (!recording) return
         recording = false
+        handsFreeTake = null
         // Haptik: längerer Puls als Bestätigung des Aufnahme-Stopps.
         hapticFeedback(90)
         runOnUiThread {
             recordButton.alpha = 1f
             setState(State.RECOGNIZING)
+        }
+        osttSession?.let { session ->
+            audioSource.stop { session.finish() }
+            return
         }
         val rec = recognizer
         val stream = streamRef
@@ -894,22 +1355,7 @@ class MainActivity : AppCompatActivity() {
                     } ?: return@thread
                     tDecodedText = decoded
                     android.util.Log.i("HermiVoice", "STT ergebnis: '$tDecodedText'")
-                    runOnUiThread {
-                        // Live-Vorschau entfernen und durch die endgültige Frage ersetzen.
-                        removeLiveMessage()
-                        if (tDecodedText.isNotBlank()) {
-                            maybeAutoResetSession()
-                            val bubble = addMessage(
-                                isUser = true,
-                                label = chatLabel(true),
-                                text = tDecodedText,
-                                showSeparator = (activeSession.history.lastOrNull()?.role == "assistant")
-                            )
-                            sendText(tDecodedText, bubble, fromVoice = true)
-                        } else {
-                            setState(State.READY)
-                        }
-                    }
+                    runOnUiThread { onSpeechRecognized(tDecodedText) }
                 } catch (e: Exception) {
                     synchronized(recognizerLock) {
                         if (!recognizerReleased) {
@@ -920,6 +1366,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         removeLiveMessage()
                         setState(State.ERROR)
+                        reportHandsFree(sent = false)
                         addMessage(isUser = false, label = getString(R.string.app_name), text = getString(R.string.error_recognition_failed, e.message ?: "?"))
                     }
                 }
@@ -948,7 +1395,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendText(text: String, userBubble: View? = null, fromVoice: Boolean = false) {
+    private fun sendText(text: String, userBubble: View? = null) {
         // Bugfix 1.0.1: Defense-in-Depth gegen parallele Streams. Der UI-Button ist
         // bereits geschützt, aber sendText ist auch programmatisch erreichbar (Sprache,
         // Share). Ein zweiter Stream würde activeStreamCancel/activeStreamSessionId
@@ -959,6 +1406,9 @@ class MainActivity : AppCompatActivity() {
             addSystemNotice(getString(R.string.answer_in_progress_notice))
             return
         }
+        endFollowUpWait()
+        // Eine neue Frage beendet das Vorlesen der vorherigen Antwort.
+        speechOutput?.stop()
         // Sende-Konfiguration des aktiven Bots (Standard-Agent → globale Werte)
         // hier im UI-Thread als Schnappschuss bestimmen; der Hintergrund-Thread
         // liest ausschließlich diese snapshot (activeBot ist ein UI-Feld).
@@ -1049,7 +1499,7 @@ class MainActivity : AppCompatActivity() {
         // Fallback: letzte, noch nicht verknüpfte User-Bubble im Container.
         val userMessage = sendSession.history.last()
         if (userBubble != null) {
-            enableBubbleDelete(userBubble, userMessage)
+            enableBubbleActions(userBubble, userMessage)
         } else {
             for (i in chatContainer.childCount - 1 downTo 0) {
                 val child = chatContainer.getChildAt(i)
@@ -1057,7 +1507,7 @@ class MainActivity : AppCompatActivity() {
                     (child as? LinearLayout)?.findViewById<TextView>(R.id.messageLabel)
                         ?.text?.toString() == chatLabel(true)
                 ) {
-                    enableBubbleDelete(child, userMessage)
+                    enableBubbleActions(child, userMessage)
                     break
                 }
             }
@@ -1072,6 +1522,9 @@ class MainActivity : AppCompatActivity() {
             else m.role to m.content
         }
         setState(State.SENDING)
+        // Vorlesen schon während des Empfangs. Jetzt anlegen, damit jedes spätere
+        // stop() (neue Aufnahme, Lautsprecher aus) auch diese Antwort verstummen lässt.
+        var speech = if (config.ttsReadAnswer) speechOutput?.beginAnswer(text) else null
         // Antwort-Platzhalter: zeigt zunächst den 30s-Countdown der
         // First-Token-Phase („Modell arbeitet… Ns“). Läuft er ohne erstes
         // Token ab, bleibt statisch „Modell arbeitet…“ stehen (statt der
@@ -1111,7 +1564,9 @@ class MainActivity : AppCompatActivity() {
         // Foreground-Service: hält den Prozess während des Streams am Leben, damit
         // die Verbindung beim Wechsel in den Hintergrund nicht abreißt.
         StreamKeepAliveService.cancelHandler = { runOnUiThread { cancelStream() } }
-        StreamKeepAliveService.start(this)
+        // Im freihändigen Modus hält bereits dessen Dienst den Prozess; ein weiterer
+        // dürfte aus dem Hintergrund gar nicht starten.
+        if (!WakeWordService.isRunning) StreamKeepAliveService.start(this)
         thread {
             // Abbruch-Token für den Stopp-Button: wird in alle sendMessageStream-
             // Aufrufe gereicht; cancel() (siehe setStreamingUi/Stopp-Button) beendet
@@ -1146,6 +1601,8 @@ class MainActivity : AppCompatActivity() {
             // nach Fallback). Wird für den Q2-Präfix genutzt, damit bei einem
             // automatischen Fallback nicht fälschlich das Primär-Modell steht.
             var usedPair: Pair<String, String>? = null
+            // Wie usedPair, aber auch bei einer abgebrochenen Teilantwort gesetzt.
+            var answeredBy: Pair<String, String>? = null
             // Mitten im Stream bereits angekommene Teilantwort: wird behalten,
             // es findet dann KEIN Fallback-Versuch mehr statt.
             var partialReceived = false
@@ -1241,6 +1698,14 @@ class MainActivity : AppCompatActivity() {
                     // identisch und werden je Ziel gebunden.
                     val streamDelta: (String) -> Unit = { d ->
                         receivedAny = true
+                        // Beginnt die Antwort einer gerade nicht sichtbaren Session, bleibt
+                        // sie stumm (wird ggf. am Ende gelesen, wenn der Nutzer zurück ist).
+                        if (acc.isEmpty() && activeSession !== sendSession) {
+                            speech?.cancel()
+                            speech = null
+                        }
+                        // Direkt vom Empfangs-Thread, ohne auf die Anzeige zu warten.
+                        speech?.append(d)
                         synchronized(acc) { acc.append(d) }
                         firstTokenCountdown.cancel()
                         runOnUiThread {
@@ -1300,6 +1765,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     reasoning = reasoningAcc.toString()
                     usedPair = pair
+                    answeredBy = pair
                     lastError = null
                     break
                 } catch (e: HermesApiSender.HermesFailedTurnException) {
@@ -1316,6 +1782,13 @@ class MainActivity : AppCompatActivity() {
                     // Nutzer-Abbruch: sofort raus — weder Teilantwort behalten
                     // (wird sauber verworfen) noch ein Fallback versuchen.
                     if (cancelToken.cancelled) {
+                        if (cancelToken.keepPartial && acc.isNotEmpty()) {
+                            answer = acc.toString()
+                            reasoning = reasoningAcc.toString()
+                            partialReceived = true
+                            answeredBy = pair
+                            break
+                        }
                         userCancelled = true
                         break
                     }
@@ -1329,11 +1802,14 @@ class MainActivity : AppCompatActivity() {
                         answer = acc.toString()
                         reasoning = reasoningAcc.toString()
                         partialReceived = true
+                        answeredBy = pair
                         break
                     }
                     // Noch gar nichts angekommen → nächster Versuch (Fallback).
                 }
             }
+            // Abbruch und Server-Notiz verstummen sofort; sonst noch den Rest vorlesen.
+            if (userCancelled || failedTurn) speech?.cancel() else speech?.finish()
             // Session-Schwellenwert pflegen: Zählt aufeinanderfolgende
             // Primär-Fehlschläge, bei denen das Fallback-Modell geantwortet hat.
             // Eine erfolgreiche Primär-Antwort setzt zurück; ein übersprungenes
@@ -1369,6 +1845,7 @@ class MainActivity : AppCompatActivity() {
                         // kein Fehlerhinweis, keine Historie/Timestamp-Änderung.
                         if (isViewing()) removeLastHermesMessage()
                         removeLastUserTurn(sendSession)
+                        followUpPending = false
                         setState(State.READY)
                     }
                     failedTurn -> {
@@ -1408,9 +1885,9 @@ class MainActivity : AppCompatActivity() {
                             // Zeitstempel auf den tatsächlichen Antwort-Zeitpunkt
                             // setzen, nicht die Erstellzeit des "…"-Platzhalters.
                             if (isViewing()) updateLastHermesMessage(answer, answerNow, reasoning.ifBlank { null }, reasoningDone = true)
-                            val assistantMessage = ChatMessage("assistant", answer, answerNow)
+                            val assistantMessage = ChatMessage("assistant", answer, answerNow, answeredBy?.second.orEmpty())
                             sendSession.history.add(assistantMessage)
-                            placeholderRoot?.let { enableBubbleDelete(it, assistantMessage) }
+                            placeholderRoot?.let { enableBubbleActions(it, assistantMessage) }
                             // Fallback-Notiz (Variante A: am Ende der Schleife
                             // geprüft): Hat nicht das primäre Modell geantwortet
                             // (usedPair != primary), war ein Fallback nötig →
@@ -1428,10 +1905,11 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             sendSession.lastMessageAt = answerNow
-                            // Sprachausgabe: nur bei Mikrofon-Eingabe und aktivem
-                            // TTS-Toggle wird die Antwort vorgelesen.
-                            if (fromVoice && config.ttsReadAnswer && isViewing()) {
-                                speechOutput?.speak(answer)
+                            // Vorgelesen wird sonst schon beim Empfang (speech). Hier nur,
+                            // wenn das Vorlesen erst währenddessen eingeschaltet wurde oder
+                            // die Session beim Beginn der Antwort nicht sichtbar war.
+                            if (speech == null && config.ttsReadAnswer && isViewing()) {
+                                speechOutput?.speak(answer, text)
                             }
                             // Benachrichtigung bei fertiger Antwort: nur, wenn die
                             // App gerade nicht sichtbar ist (Nutzer ist weg) und der
@@ -1447,15 +1925,17 @@ class MainActivity : AppCompatActivity() {
                     partialReceived -> {
                         // Verbindungsabbruch nach Teilempfang: Teilantwort stehen
                         // lassen, nur einen Fehlerhinweis anhängen (kein Fallback).
-                        setState(State.ERROR)
+                        // Hat der Nutzer hineingesprochen, ist das kein Fehler.
+                        val interrupted = cancelToken.keepPartial
+                        setState(if (interrupted) State.READY else State.ERROR)
                         val answerNow = System.currentTimeMillis()
-                        val hint = getString(R.string.partial_connection_lost, lastError.message)
+                        val hint = if (interrupted) "" else getString(R.string.partial_connection_lost, lastError.message)
                         if (isViewing()) updateLastHermesMessage(answer + hint, answerNow, reasoning.ifBlank { null }, reasoningDone = true)
                         // Teilantwort als Assistant-Turn sichern, damit die Historie
                         // konsistent mit dem Angezeigten bleibt.
-                        val assistantMessage = ChatMessage("assistant", answer, answerNow)
+                        val assistantMessage = ChatMessage("assistant", answer, answerNow, answeredBy?.second.orEmpty())
                         sendSession.history.add(assistantMessage)
-                        placeholderRoot?.let { enableBubbleDelete(it, assistantMessage) }
+                        placeholderRoot?.let { enableBubbleActions(it, assistantMessage) }
                         sendSession.lastMessageAt = answerNow
                     }
                     else -> {
@@ -1793,7 +2273,7 @@ class MainActivity : AppCompatActivity() {
         // Server gewinnt/source of truth: bekannte Sessions auf die Server-Gesamt-
         // Historie zurücksetzen (Nachzügler von anderen Geräten tauchen so wieder auf).
         // lastMessageAt auf die letzte Server-Nachricht heben, damit die Sortierung stimmt.
-        for ((snap, serverHistory) in result.historyOverrides) {
+        for ((snap, fetched) in result.historyOverrides) {
             val real = realOf(snap) ?: continue
             if (historyChanged(real)) {
                 // Nicht angewendet → Stand beim nächsten Tick erneut vom Server holen.
@@ -1801,6 +2281,7 @@ class MainActivity : AppCompatActivity() {
                 continue
             }
             val oldHistory = real.history.toList() // Vorher-Zustand für den UI-Abgleich
+            val serverHistory = SessionController.keepModels(fetched, oldHistory)
             real.history.clear()
             real.history.addAll(serverHistory)
             serverHistory.lastOrNull()?.let { real.lastMessageAt = it.timestamp }
@@ -2457,7 +2938,7 @@ class MainActivity : AppCompatActivity() {
         // Kein Seiten-Spiegeln mehr: Wurzel ist vertikal und bleibt immer
         // linksbündig. Der Avatar liegt fest in der Kopfzeile ganz links, die
         // zugehörige Reihenfolge (Label/Zeit/Mülleimer) wird oben gesetzt.
-        if (chatMessage != null) enableBubbleDelete(v, chatMessage)
+        if (chatMessage != null) enableBubbleActions(v, chatMessage)
         chatContainer.addView(v)
         // autoScroll=false: beim Polling-Anhängen die Scroll-Position des Lesers
         // nicht verändern (gescrollt wird nur, wenn er ohnehin unten war).
@@ -2466,12 +2947,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Fügt die Live-Vorschau-Zeile (laufendes Zwischenergebnis) ein. */
-    /** Bindet die Lösch-Schaltfläche einer Bubble an ihre History-Nachricht und
-     *  macht sie sichtbar. Referenz [msg] statt Index: Indizes verschieben sich
+    /** Bindet die Schaltflächen einer Bubble (Löschen, bei Antworten auch Vorlesen)
+     *  an ihre History-Nachricht und macht sie sichtbar. Referenz [msg] statt Index: Indizes verschieben sich
      *  beim Löschen, die Referenz bleibt stabil. Ein Tap löscht sofort, ohne
      *  Bestätigungsdialog. */
-    private fun enableBubbleDelete(v: View, msg: ChatMessage) {
+    private fun enableBubbleActions(v: View, msg: ChatMessage) {
         v.tag = msg
+        if (msg.role == "assistant") {
+            v.findViewById<View>(R.id.messageReadButton).apply {
+                visibility = View.VISIBLE
+                setOnClickListener { readAgain(msg) }
+            }
+            v.findViewById<TextView>(R.id.messageModel).apply {
+                visibility = if (msg.model == null) View.GONE else View.VISIBLE
+                text = msg.model?.ifEmpty { getString(R.string.model_default_gateway_label) }
+            }
+        }
         v.findViewById<View>(R.id.messageDeleteButton).apply {
             visibility = View.VISIBLE
             setOnClickListener {
@@ -2976,7 +3467,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setState(state: State) {
-        statusText.text = state.label(this)
+        this.state = state
+        if (state == State.ERROR) followUpPending = false
+        updateWakeListening()
+        updateBargeIn()
+        statusText.text = if (state != State.ERROR && canListenForWakeWord()) {
+            getString(R.string.wake_say, wakePhrasesLabel())
+        } else {
+            state.label(this)
+        }
         statusDot.backgroundTintList =
             android.content.res.ColorStateList.valueOf(state.color(this))
     }
@@ -3253,12 +3752,28 @@ class MainActivity : AppCompatActivity() {
         // nicht weiter in die (zerstörte) Activity schreibt.
         activeStreamCancel?.cancel()
         StreamKeepAliveService.stop(this)
+        wakeHandler.removeCallbacks(resumeListening)
+        // Ohne Activity kann niemand aufnehmen und senden. Bei recreate() übernimmt die
+        // neue Activity den laufenden Dienst.
+        WakeWordService.setListening(false)
+        WakeWordService.onWake = null
+        WakeWordService.onTurnedOff = null
+        WakeWordService.onUnusable = null
+        if (!isChangingConfigurations) WakeWordService.stop(this)
+        osttSession?.cancel()
+        osttSession = null
+        screenWake.release()
+        bargeIn?.close()
+        bargeIn = null
+        interruption?.close()
+        interruption = null
         // Sprachausgabe-Engine freigeben und TTS-Dienst beenden.
         if (speechOutput != null) speechOutput!!.shutdown()
         super.onDestroy()
         val rec = recognizer
         recognizer = null
         recording = false
+        handsFreeTake = null
         // Recognizer/Stream erst freigeben, NACHDEM der Audio-Thread beendet ist
         // (sonst feed() auf freigegebenes natives Objekt → Absturz), und unter Lock,
         // damit ein parallel laufender Erkennungs-Thread nicht dazwischenfunkt.

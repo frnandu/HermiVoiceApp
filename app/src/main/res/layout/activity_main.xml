@@ -165,15 +165,57 @@
         android:id="@+id/statusModel"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginEnd="16dp"
+        android:layout_marginEnd="4dp"
         android:ellipsize="end"
         android:maxLines="1"
         android:paddingStart="12dp"
         android:textColor="@color/text_secondary"
         android:textSize="13sp"
         app:layout_constraintBottom_toBottomOf="@id/statusRow"
-        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintEnd_toStartOf="@id/ttsStop"
         app:layout_constraintStart_toEndOf="@id/statusRow"
+        app:layout_constraintTop_toTopOf="@id/statusRow" />
+
+    <!-- Laufendes Vorlesen beenden: nur sichtbar, solange gesprochen wird. -->
+    <ImageButton
+        android:id="@+id/ttsStop"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/tts_stop"
+        android:src="@drawable/ic_stop_speech"
+        android:visibility="gone"
+        app:tint="?attr/colorAccent"
+        app:layout_constraintBottom_toBottomOf="@id/statusRow"
+        app:layout_constraintEnd_toStartOf="@id/wakeToggle"
+        app:layout_constraintTop_toTopOf="@id/statusRow" />
+
+    <!-- Freihändiger Modus an/aus. Icon-Farbe/Beschreibung setzt syncHandsFree(). -->
+    <ImageButton
+        android:id="@+id/wakeToggle"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/wake_turn_on"
+        android:src="@drawable/ic_hearing"
+        app:tint="@color/text_secondary"
+        app:layout_constraintBottom_toBottomOf="@id/statusRow"
+        app:layout_constraintEnd_toStartOf="@id/ttsToggle"
+        app:layout_constraintTop_toTopOf="@id/statusRow" />
+
+    <!-- Vorlesen an/aus: in der Statuszeile, weil die Header-Bar auf schmalen
+         Displays bereits voll ist. Icon/Beschreibung setzt updateTtsToggle(). -->
+    <ImageButton
+        android:id="@+id/ttsToggle"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginEnd="8dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/tts_toggle_enable"
+        android:src="@drawable/ic_volume_off"
+        app:tint="@color/text_secondary"
+        app:layout_constraintBottom_toBottomOf="@id/statusRow"
+        app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="@id/statusRow" />
 
     <!-- ================= Konversation: scrollbarer Verlauf ================= -->

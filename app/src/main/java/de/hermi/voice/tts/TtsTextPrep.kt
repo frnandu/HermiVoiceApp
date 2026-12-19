@@ -22,9 +22,22 @@ object TtsTextPrep {
     private val BULLET = Regex("(?m)^\\s*([-*+•]|\\d+[.)])\\s+")
     private val HRULE = Regex("(?m)^\\s*([-*_]\\s*){3,}$")
     private val EMPHASIS = Regex("(\\*\\*|__|\\*|~~)")
+
+    /** Emojis samt Hautton, Flaggen und ZWJ-Folgen. Zeichen, die auch als normaler Text
+     *  vorkommen (©, ™, →), zählen nur mit Emoji-Kennung U+FE0F; ° und € bleiben. */
+    private const val EMOJI =
+        "(?:(?:[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\x{25A0}-\\x{25FF}" +
+            "\\x{231A}\\x{231B}\\x{2328}\\x{23CF}\\x{23E9}-\\x{23FA}]" +
+            "|[\\x{A9}\\x{AE}\\x{203C}\\x{2049}\\x{2122}\\x{2139}\\x{2190}-\\x{21FF}\\x{24C2}\\x{3030}\\x{303D}\\x{3297}\\x{3299}]\\x{FE0F})" +
+            "[\\x{FE0F}\\x{200D}\\x{E0020}-\\x{E007F}]*)+"
+    private val EMOJI_BEFORE_PUNCTUATION = Regex("[ \\t]*$EMOJI(?=[.,;:!?…])")
+    private val EMOJI_ANYWHERE = Regex(EMOJI)
+    /** Reste von Ziffern-Emojis wie 1️⃣; die Ziffer selbst bleibt. */
+    private val EMOJI_MARKS = Regex("[\\x{FE0F}\\x{20E3}]")
     private val MULTI_BLANK = Regex("\\n{3,}")
 
-    /** Entfernt Markdown-Syntax; Codeblöcke entfallen (nicht sinnvoll vorlesbar). */
+    /** Entfernt Markdown-Syntax und Emojis (Engines lesen sonst deren Namen vor);
+     *  Codeblöcke entfallen (nicht sinnvoll vorlesbar). */
     fun clean(text: String): String {
         var t = text
         t = CODE_BLOCK.replace(t, " ")
@@ -32,6 +45,9 @@ object TtsTextPrep {
         t = LINK.replace(t) { it.groupValues[1] }
         t = BARE_URL.replace(t, "")
         t = INLINE_CODE.replace(t) { it.groupValues[1] }
+        t = EMOJI_BEFORE_PUNCTUATION.replace(t, "")
+        t = EMOJI_ANYWHERE.replace(t, " ")
+        t = EMOJI_MARKS.replace(t, "")
         t = HRULE.replace(t, "")
         t = HEADING.replace(t, "")
         t = QUOTE.replace(t, "")

@@ -46,6 +46,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Eigene App-ID: Debug-Build lässt sich neben dem Release installieren.
+            applicationIdSuffix = ".debug"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(

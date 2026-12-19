@@ -32,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class StreamCancellation {
     @Volatile var cancelled = false
+    /** Beim Abbruch den schon empfangenen Text als Antwort behalten. */
+    @Volatile var keepPartial = false
     @Volatile internal var connection: HttpURLConnection? = null
 
     fun cancel() {
