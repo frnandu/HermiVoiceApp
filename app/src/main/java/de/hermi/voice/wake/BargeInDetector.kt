@@ -2,6 +2,7 @@ package de.hermi.voice.wake
 
 import de.hermi.voice.audio.BandEnergy
 import de.hermi.voice.audio.BandEnergy.BANDS
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sqrt
@@ -28,7 +29,9 @@ class BargeInDetector(
      *  Antworten erhalten, damit auch der Anfang der nächsten schon stimmt. */
     class Profile {
         internal val gain = FloatArray(BANDS)
-        internal val heard = Array(BANDS) { ArrayList<Float>() }
+        /** Die letzten Verhältnisse Mikrofon zu Lautsprecher (dB), nur bei kräftigem Ton. */
+        internal val ratios = Array(BANDS) { ArrayDeque<Float>() }
+        internal val peak = FloatArray(BANDS)
         internal var known = false
         internal var lag = 0
     }
@@ -53,7 +56,11 @@ class BargeInDetector(
     private var skip = 0
     private var paused = false
     private var pausedFor = 0
-    private var hits = 0
+    /** Energie der letzten Fenster: nicht erklärbar und erwartet. */
+    private val rests = ArrayDeque<Float>()
+    private val echoes = ArrayDeque<Float>()
+    /** Wie deutlich die Sprache vor der Pause das Echo übertraf. */
+    private var clarity = 0f
 
     /**
      * [mic]: das nächste Fenster vom Mikrofon. [played]: was [LOOKAHEAD] Fenster später zu
@@ -73,7 +80,8 @@ class BargeInDetector(
         if (++windows % 16 == 0) findLag()
 
         val echo = FloatArray(BANDS) { arriving(it) }
-        if (!profile.known) { learnFirst(heard, echo); return Event.NONE }
+        learn(heard, echo)
+        if (!profile.known) return Event.NONE
 
         var explained = 0f
         var rest = 0f
@@ -86,28 +94,25 @@ class BargeInDetector(
         unexplained = sqrt(rest)
         val isHot = isSpeech && unexplained > floor() && rest > SHARE * heard.sum()
         add(hot, isHot, SPAN)
-        if (!isHot) learn(heard, echo, STEP)
+        add(rests, rest, SPAN)
+        add(echoes, explained, SPAN)
         if (hot.count { it } < HOT) return Event.NONE
 
+        clarity = sqrt(rests.sum() / (echoes.sum() + AUDIBLE))
         hot.clear()
         paused = true
         pausedFor = 0
-        hits = 0
         return Event.PAUSE
     }
 
     private fun listen(isSpeech: Boolean): Event {
         pausedFor++
-        // Erst muss verklingen, was noch unterwegs war.
+        // Erst muss verklingen, was noch unterwegs war; danach genügt ein Fenster Sprache.
+        // Ein kurzes „Stop“ ist dann oft schon vorbei, zählt aber, wenn es deutlich war.
         if (pausedFor <= FADE) return Event.NONE
-        if (isSpeech && level > floor()) hits++
-        if (hits >= CONFIRM) return Event.INTERRUPT
+        if (clarity > CERTAIN || (isSpeech && level > floor())) return Event.INTERRUPT
         if (pausedFor < FADE + LISTEN) return Event.NONE
         paused = false
-        // Es war doch das Echo: Beim nächsten Mal erklärt sich dasselbe von selbst.
-        for (i in maxOf(0, mics.size - SPAN) until mics.size) {
-            learn(mics[i], FloatArray(BANDS) { arriving(it, mics.size - 1 - i) }, STEP_WRONG)
-        }
         mics.clear()
         references.clear()
         skip = AFTER_PAUSE
@@ -117,9 +122,9 @@ class BargeInDetector(
     /** Leiser spricht niemand mit dem Gerät; in lauter Umgebung entsprechend mehr. */
     private fun floor() = maxOf(FLOOR, 2 * levels.sorted()[levels.size / 20])
 
-    /** Energie aus dem Lautsprecher, die jetzt (vor [ago] Fenstern) samt Nachhall ankommt. */
-    private fun arriving(band: Int, ago: Int = 0): Float {
-        val newest = references.size - 1 - ago - LOOKAHEAD - profile.lag + 1
+    /** Energie aus dem Lautsprecher, die jetzt samt Nachhall ankommt. */
+    private fun arriving(band: Int): Float {
+        val newest = references.size - 1 - LOOKAHEAD - profile.lag + 1
         var most = 0f
         var fade = 1f
         for (i in 0 until 7) {
@@ -130,24 +135,26 @@ class BargeInDetector(
         return most
     }
 
-    private fun learnFirst(heard: FloatArray, echo: FloatArray) {
-        for (b in 0 until BANDS) if (echo[b] > AUDIBLE) profile.heard[b] += decibels(heard[b] / echo[b])
-        if (profile.heard.maxOf { it.size } < FIRST) return
-        val all = profile.heard.flatMap { it }.sorted()
+    /**
+     * Was der Lautsprecher üblicherweise beiträgt: je Band der Wert, unter dem die meisten
+     * der letzten Fenster liegen. Einzelne Wörter des Nutzers verschieben ihn kaum; leiser
+     * Ton zählt nicht, denn dort überwiegen Nachhall und Rauschen.
+     */
+    private fun learn(heard: FloatArray, echo: FloatArray) {
         for (b in 0 until BANDS) {
-            val values = profile.heard[b].sorted().ifEmpty { all }
-            profile.gain[b] = values[values.size * 8 / 10]
+            profile.peak[b] = maxOf(profile.peak[b] * PEAK_FADE, echo[b])
+            if (echo[b] > maxOf(AUDIBLE, STRONG * profile.peak[b])) {
+                add(profile.ratios[b], decibels(heard[b] / echo[b]), MEMORY)
+            }
         }
-        profile.heard.forEach { it.clear() }
+        if (windows % 8 != 0 && profile.known) return
+        if (profile.ratios.maxOf { it.size } < FIRST) return
+        val all = profile.ratios.flatMap { it }.sorted()
+        for (b in 0 until BANDS) {
+            val values = if (profile.ratios[b].size < FIRST / 2) all else profile.ratios[b].sorted()
+            profile.gain[b] = values[(values.size * USUAL).toInt()]
+        }
         profile.known = true
-    }
-
-    /** Nachführen auf den Wert, unter dem vier Fünftel der Fenster liegen. */
-    private fun learn(heard: FloatArray, echo: FloatArray, step: Float) {
-        for (b in 0 until BANDS) if (echo[b] > AUDIBLE) {
-            val ratio = decibels(heard[b] / echo[b])
-            profile.gain[b] += if (ratio > profile.gain[b]) 0.8f * step else -0.2f * step
-        }
     }
 
     /** Zeitversatz zwischen Wiedergabe und Mikrofon aus dem Lautstärkeverlauf. */
@@ -163,10 +170,12 @@ class BargeInDetector(
             if (match > bestMatch) { bestMatch = match; best = lag }
         }
         if (best == profile.lag) return
+        val similar = abs(best - profile.lag) <= 1
         profile.lag = best
-        // Mit falschem Versatz gelernt: noch einmal von vorn.
+        // Ein Fenster Unterschied deckt [arriving] ab; sonst war das Gelernte falsch.
+        if (similar) return
         profile.known = false
-        profile.heard.forEach { it.clear() }
+        profile.ratios.forEach { it.clear() }
         hot.clear()
     }
 
@@ -203,17 +212,20 @@ class BargeInDetector(
         /** Erst ab diesem Vielfachen des erwarteten Echos gilt ein Band als nicht erklärt. */
         private const val MARGIN = 1.5f
         /** So viel der Energie muss unerklärt sein, in [HOT] der letzten [SPAN] Fenster. */
-        private const val SHARE = 0.25f
-        private const val SPAN = 6
-        private const val HOT = 4
+        private const val SHARE = 0.4f
+        private const val SPAN = 5
+        private const val HOT = 3
         /** In der Pause: verklingen lassen, dann höchstens so lange auf Sprache warten. */
-        private const val FADE = 4
+        private const val FADE = 5
         private const val LISTEN = 14
-        private const val CONFIRM = 2
+        /** Ab diesem Vielfachen des erwarteten Echos war es sicher der Nutzer. */
+        private const val CERTAIN = 2.5f
         /** Nach der Pause, bis Wiedergabe und Mikrofon wieder zusammenpassen. */
         private const val AFTER_PAUSE = 12
-        private const val STEP = 0.15f
-        private const val STEP_WRONG = 1.5f
+        private const val USUAL = 0.8f
+        private const val MEMORY = 200
+        private const val STRONG = 0.1f
+        private const val PEAK_FADE = 0.998f
         private const val FLOOR = 0.004f
         private const val AUDIBLE = 1e-6f
     }

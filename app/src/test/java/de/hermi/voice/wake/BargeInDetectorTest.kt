@@ -23,14 +23,14 @@ class BargeInDetectorTest {
         FloatArray(WakeModel.WINDOW) { (loud * sin(2 * PI * 500 * it / 16_000)).toFloat() }
     }
 
-    /** Lässt [seconds] laufen: Echo mit [echo]-facher Lautstärke, dazu der Nutzer (2 kHz)
-     *  mit Pegel [user]. Liefert alle Ereignisse; nach PAUSE schweigt der Lautsprecher. */
-    private fun run(seconds: Double, echo: Float, user: Float = 0f): List<Event> {
+    /** Lässt [seconds] laufen: Echo mit [echo]-facher Lautstärke, dazu der Nutzer mit
+     *  Pegel [user] und Tonhöhe [pitch]. Liefert alle Ereignisse; nach PAUSE schweigt der Lautsprecher. */
+    private fun run(seconds: Double, echo: Float, user: Float = 0f, pitch: Int = 2_000): List<Event> {
         val events = ArrayList<Event>()
         repeat((seconds * 16_000 / WakeModel.WINDOW).toInt()) {
             val mic = FloatArray(WakeModel.WINDOW) {
                 val own = if (playing) echo * voice[window][it] else 0f
-                own + (user * 1.41 * sin(2 * PI * 2_000 * it / 16_000)).toFloat()
+                own + (user * 1.41 * sin(2 * PI * pitch * it / 16_000)).toFloat()
             }
             val event = detector.accept(mic, if (playing) voice[window + BargeInDetector.LOOKAHEAD] else null)
             if (playing) window++
@@ -61,6 +61,18 @@ class BargeInDetectorTest {
         val after = run(5.0, echo = 0.3f)
         assertEquals(Event.RESUME, after.first())
         assertFalse(Event.INTERRUPT in after)
+    }
+
+    /** Nach mehreren vergeblichen Pausen musste man schreien, um noch gehört zu werden. */
+    @Test
+    fun staysSensitiveAfterNeedlessPauses() {
+        run(5.0, echo = 0.3f)
+        repeat(8) {
+            // In der Tonlage der Vorlesestimme, sonst verwechselt sie niemand.
+            run(0.2, echo = 0.3f, user = 0.04f, pitch = 500)
+            assertFalse(Event.INTERRUPT in run(1.5, echo = 0.3f))
+        }
+        assertEquals(listOf(Event.PAUSE, Event.INTERRUPT), run(0.6, echo = 0.3f, user = 0.04f, pitch = 500))
     }
 
     @Test
