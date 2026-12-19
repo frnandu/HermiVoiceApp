@@ -86,6 +86,7 @@ import de.hermi.voice.session.SessionStore
 import de.hermi.voice.stt.ModelManager
 import de.hermi.voice.stt.Ostt
 import de.hermi.voice.stt.OsttDictation
+import de.hermi.voice.wake.BargeInDetector
 import de.hermi.voice.wake.BargeInSource
 import de.hermi.voice.wake.Chime
 import de.hermi.voice.wake.ScreenWake
@@ -233,6 +234,7 @@ class MainActivity : AppCompatActivity() {
     private var followUpPending = false
     /** Hört während des Vorlesens mit, ob der Nutzer hineinspricht. */
     private var bargeIn: BargeInSource? = null
+    private val bargeInProfiles = java.util.concurrent.ConcurrentHashMap<Int, BargeInDetector.Profile>()
     /** Hat das Vorlesen unterbrochen und puffert, bis die Aufnahme beginnen kann. */
     private var interruption: BargeInSource? = null
     private var speaking = false
@@ -337,7 +339,7 @@ class MainActivity : AppCompatActivity() {
             ttsStop.visibility = if (speaking) View.VISIBLE else View.GONE
             this.speaking = speaking
             setState(state)
-        })
+        }, interruptible = { config.handsFree && config.interruptReading && WakeWordService.isRunning })
         // Aufnahme-Feintuning (Tail/Stille/Gain) aktuell aus den Einstellungen übernehmen.
         // Wird vor jedem Start erneut gesetzt, damit manuelle Änderungen LIVE greifen.
         microphone.params = config.recordingParams()
@@ -635,11 +637,12 @@ class MainActivity : AppCompatActivity() {
         if (wanted == (bargeIn != null)) return
         bargeIn?.close()
         bargeIn = null
-        val echo = speechOutput?.echo
-        if (!wanted || echo == null) return
+        // Nur was die App selbst abspielt, lässt sich anhalten.
+        val player = speechOutput?.activePlayer
+        if (!wanted || player == null) return
         lateinit var source: BargeInSource
         source = BargeInSource(
-            applicationContext, amplify = !config.useOstt, echo = echo,
+            applicationContext, amplify = !config.useOstt, player = player, profiles = bargeInProfiles,
             playing = { speechOutput?.isAudible == true },
             onSpeech = { runOnUiThread { onBargeIn(source) } }
         )
@@ -648,7 +651,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onBargeIn(source: BargeInSource) {
-        if (bargeIn !== source) return // inzwischen beendet
+        if (bargeIn !== source) { // inzwischen beendet
+            speechOutput?.activePlayer?.resume()
+            return
+        }
         bargeIn = null
         interruption = source
         speechOutput?.stop()

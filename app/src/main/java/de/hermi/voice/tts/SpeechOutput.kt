@@ -2,18 +2,16 @@ package de.hermi.voice.tts
 
 import android.content.Context
 import android.content.res.Resources
-import android.media.AudioFormat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextLanguage
 import de.hermi.voice.AppLocale
-import de.hermi.voice.audio.EchoReference
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
@@ -35,11 +33,14 @@ import java.util.concurrent.TimeUnit
  * Wert nennt eine Engine, die die Sprache nach einem Download anbietet (oder null).
  * [onSpeakingChanged] (Main-Thread): Vorlesen hat begonnen bzw. ist zu Ende; Pausen
  * zwischen den Sätzen einer noch eintreffenden Antwort zählen als Vorlesen.
+ * [interruptible]: Diese Antwort soll sich durch Sprechen unterbrechen lassen. Dann erzeugt
+ * die Engine das Audio nur, und [player] spielt es ab.
  */
 class SpeechOutput(
     context: Context,
     private val onVoiceMissing: (Locale, String?) -> Unit = { _, _ -> },
-    private val onSpeakingChanged: (Boolean) -> Unit = {}
+    private val onSpeakingChanged: (Boolean) -> Unit = {},
+    private val interruptible: () -> Boolean = { false }
 ) {
 
     private class Engine(val name: String?, val tts: TextToSpeech, val ready: CompletableFuture<Boolean>) {
@@ -65,8 +66,17 @@ class SpeechOutput(
     private var queued = 0
     private var speaking = false
 
-    /** Das gerade Vorgelesene, um es aus dem Mikrofonsignal herausrechnen zu können. */
-    val echo = EchoReference()
+    /** Die aktuelle Antwort spielt über [player]. */
+    private var ownPlayback = false
+
+    private val player = SpeechPlayer(
+        onAudible = { id -> synchronized(lock) { if (isCurrent(id)) isAudible = true } },
+        onEnded = ::ended
+    )
+
+    /** Wiedergabe der aktuellen Antwort; null, wenn die Engine selbst spielt. */
+    val activePlayer: SpeechPlayer?
+        get() = synchronized(lock) { player.takeIf { ownPlayback } }
 
     /** true, sobald die Stimme wirklich zu hören ist (bis zum Ende des Vorlesens). */
     @Volatile var isAudible = false
@@ -74,36 +84,35 @@ class SpeechOutput(
 
     private fun isCurrent(utteranceId: String?) = utteranceId?.substringBefore('/') == request.toString()
 
-    private fun position() = SystemClock.elapsedRealtime() * EchoReference.RATE / 1000
-
     /** Zählt fertige Stücke; die Kennung eines Stücks ist „Nummer der Antwort/Stück“. */
     private val progress = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {
-            echo.started(utteranceId.orEmpty(), position())
-            synchronized(lock) { if (isCurrent(utteranceId)) isAudible = true }
+        override fun onStart(utteranceId: String?) = synchronized(lock) {
+            if (isCurrent(utteranceId) && !ownPlayback) isAudible = true
         }
-        override fun onBeginSynthesis(utteranceId: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) {
-            if (audioFormat == AudioFormat.ENCODING_PCM_16BIT && channelCount == 1) {
-                echo.begin(utteranceId.orEmpty(), sampleRateInHz)
-            }
-        }
+        override fun onBeginSynthesis(utteranceId: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) =
+            player.begin(utteranceId.orEmpty(), sampleRateInHz, audioFormat, channelCount)
         override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
-            if (audio != null) echo.append(utteranceId.orEmpty(), audio)
+            if (audio != null) player.append(utteranceId.orEmpty(), audio)
         }
-        override fun onDone(utteranceId: String?) = ended(utteranceId)
-        override fun onStop(utteranceId: String?, interrupted: Boolean) = ended(utteranceId)
+        override fun onDone(utteranceId: String?) = synthesized(utteranceId)
+        override fun onStop(utteranceId: String?, interrupted: Boolean) = synthesized(utteranceId)
         override fun onError(utteranceId: String?, errorCode: Int) {
             Log.w(TAG, "TTS-Fehler beim Sprechen: $errorCode")
-            ended(utteranceId)
+            synthesized(utteranceId)
         }
         @Deprecated("Deprecated in Java")
-        override fun onError(utteranceId: String?) = ended(utteranceId)
+        override fun onError(utteranceId: String?) = synthesized(utteranceId)
+    }
 
-        private fun ended(utteranceId: String?) = synchronized(lock) {
-            if (isCurrent(utteranceId) && queued > 0) {
-                queued--
-                updateSpeaking()
-            }
+    /** Die Engine ist mit dem Stück fertig; bei eigener Wiedergabe ist es noch zu hören. */
+    private fun synthesized(utteranceId: String?) = synchronized(lock) {
+        if (ownPlayback) player.end(utteranceId.orEmpty()) else ended(utteranceId)
+    }
+
+    private fun ended(utteranceId: String?) = synchronized(lock) {
+        if (isCurrent(utteranceId) && queued > 0) {
+            queued--
+            updateSpeaking()
         }
     }
 
@@ -142,6 +151,7 @@ class SpeechOutput(
         val id = synchronized(lock) {
             stop()
             receiving = true
+            ownPlayback = interruptible()
             request
         }
         return Answer(id, question).also { it.prepare() }
@@ -200,8 +210,7 @@ class SpeechOutput(
                 // Inzwischen gestoppt oder durch eine neuere Antwort ersetzt.
                 if (id != request) return
                 for (chunk in chunks) {
-                    val mode = if (started) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-                    val result = target.tts.speak(chunk, mode, null, "$id/${pieces++}")
+                    val result = say(target.tts, chunk, "$id/${pieces++}")
                     if (result == TextToSpeech.SUCCESS) {
                         started = true
                         queued++
@@ -236,6 +245,22 @@ class SpeechOutput(
                 "Stimme=${locale?.toLanguageTag()} Engine=${chosen.name}")
             engine = chosen
             return chosen
+        }
+    }
+
+    /** Nur mit [lock] aufrufen. */
+    private fun say(tts: TextToSpeech, text: String, id: String): Int {
+        if (!ownPlayback) {
+            return tts.speak(text, if (started) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH, null, id)
+        }
+        // Das Audio kommt über onAudioAvailable, sobald es entsteht. Die Datei verlangt nur die
+        // Schnittstelle; sie ist nach dem Aufruf geöffnet und kann gleich wieder weg.
+        val file = File.createTempFile("speech", ".wav", appContext.cacheDir)
+        player.expect(id)
+        return try {
+            tts.synthesizeToFile(text, null, file, id).also { if (it != TextToSpeech.SUCCESS) player.drop(id) }
+        } finally {
+            file.delete()
         }
     }
 
@@ -341,7 +366,7 @@ class SpeechOutput(
         started = false
         queued = 0
         stopEngines()
-        echo.stopped(position())
+        player.stop()
         updateSpeaking()
     }
 
@@ -359,6 +384,7 @@ class SpeechOutput(
             for (engine in engines.values) engine.tts.shutdown()
             engines.clear()
         }
+        player.release()
     }
 
     companion object {

@@ -1,122 +1,220 @@
 package de.hermi.voice.wake
 
+import de.hermi.voice.audio.BandEnergy
+import de.hermi.voice.audio.BandEnergy.BANDS
+import kotlin.math.log10
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * Erkennt, dass jemand in das Vorlesen hineinspricht.
+ * Erkennt in zwei Schritten, dass jemand in das Vorlesen hineinspricht.
  *
- * Vom Echo der eigenen Stimme bleibt nach dem Herausrechnen immer ein Rest, der wie Sprache
- * klingt. Es zählt deshalb nur Sprache, die lauter ist als dieser Rest sein kann: Solange
- * das Echo berechnet wird, vergleicht [accept] Rest und Echo über rund 0,3 s, sonst (Stimme
- * unbekannt, Kopfhörer) die Lautstärke mit der der letzten Sekunden. Die Grenzwerte stammen
- * aus Simulationen mit echter Sprache über nachgebildetem Lautsprecherecho.
+ * Solange die Stimme läuft, ist sie am Mikrofon oft so laut wie der Nutzer. Verglichen wird
+ * deshalb je Frequenzband mit dem, was gerade aus dem Lautsprecher kommt: Schon wenig nicht
+ * erklärbare Sprache genügt für [Event.PAUSE]. In der Pause ist normale Sprache leicht zu
+ * erkennen ([Event.INTERRUPT]); kommt nichts, geht es an derselben Stelle weiter
+ * ([Event.RESUME]). Ein Irrtum kostet so nur eine kurze Pause. Die Grenzwerte stammen aus
+ * Simulationen mit echter Sprache und den auf einem Pixel 9 gemessenen Pegeln.
+ *
  * [speechProbability] bewertet je [WakeModel.WINDOW] Samples (0..1). Nicht thread-sicher.
  */
-class BargeInDetector(private val speechProbability: (FloatArray) -> Float) {
+class BargeInDetector(
+    private val profile: Profile,
+    private val speechProbability: (FloatArray) -> Float
+) {
+    enum class Event { NONE, PAUSE, INTERRUPT, RESUME }
 
-    /** Was vom Echo zuletzt übrig blieb (Anteil) und wie viel dafür als Sprache zählt. */
-    var ratio = 0f
-        private set
-    var limit = 0f
-        private set
+    /** Wie laut der Lautsprecher je Band am Mikrofon ankommt (dB); bleibt über mehrere
+     *  Antworten erhalten, damit auch der Anfang der nächsten schon stimmt. */
+    class Profile {
+        internal val gain = FloatArray(BANDS)
+        internal val heard = Array(BANDS) { ArrayList<Float>() }
+        internal var known = false
+        internal var lag = 0
+    }
 
-    // Energien je Fenster.
-    private val energies = ArrayDeque<Float>()
-    private val echoes = ArrayDeque<Float>()
-    private val speech = ArrayDeque<Boolean>()
-    private val ratios = ArrayDeque<Float>()
+    /** Zum Nachjustieren: Pegel am Mikrofon, erwartetes Echo, nicht erklärbarer Anteil. */
+    var level = 0f
+        private set
+    var expected = 0f
+        private set
+    var unexplained = 0f
+        private set
+    val lagMs: Int
+        get() = profile.lag * WakeModel.WINDOW / 16
+    val isReady: Boolean
+        get() = profile.known
+
+    private val mics = ArrayDeque<FloatArray>()
+    private val references = ArrayDeque<FloatArray>()
+    private val hot = ArrayDeque<Boolean>()
     private val levels = ArrayDeque<Float>()
-    private val hits = ArrayDeque<Boolean>()
-    private var loudestEcho = 0f
-    private var run = 0
-    private var sinceReady = 0
+    private var windows = 0
+    private var skip = 0
+    private var paused = false
+    private var pausedFor = 0
+    private var hits = 0
 
     /**
-     * [samples]: Mikrofon ohne Echo, [echo]: das entfernte Echo, beide gleich lang und ein
-     * Vielfaches von [WakeModel.WINDOW]. [ready]: Das Echo wird gerade gut entfernt;
-     * [settling]: es passt gerade nicht, nichts zählt. true, sobald jemand hineinspricht.
+     * [mic]: das nächste Fenster vom Mikrofon. [played]: was [LOOKAHEAD] Fenster später zu
+     * hören ist (null = unbekannt). Beide [WakeModel.WINDOW] Samples lang.
      */
-    fun accept(samples: FloatArray, echo: FloatArray, ready: Boolean, settling: Boolean): Boolean {
-        for (start in samples.indices step WakeModel.WINDOW) {
-            val end = start + WakeModel.WINDOW
-            val isSpeech = speechProbability(samples.copyOfRange(start, end)) >= SPEECH
-            val energy = energy(samples, start, end)
-            val echoEnergy = energy(echo, start, end)
-            loudestEcho = maxOf(loudestEcho * FADE, echoEnergy)
-            val spoken = when {
-                settling -> { reset(); false }
-                ready -> { hits.clear(); aboveEcho(energy, echoEnergy, isSpeech) }
-                else -> { reset(); aboveUsual(sqrt(energy), isSpeech) }
-            }
-            if (spoken) return true
+    fun accept(mic: FloatArray, played: FloatArray?): Event {
+        val isSpeech = speechProbability(mic) >= SPEECH
+        val heard = BandEnergy.of(mic)
+        level = sqrt(heard.sum())
+        add(levels, level, QUIET_SPAN)
+        if (paused) return listen(isSpeech)
+
+        add(mics, heard, HISTORY)
+        add(references, if (played == null) FloatArray(BANDS) else BandEnergy.of(played), HISTORY)
+        if (skip > 0) { skip--; return Event.NONE }
+        if (references.size < MIN_HISTORY) return Event.NONE
+        if (++windows % 16 == 0) findLag()
+
+        val echo = FloatArray(BANDS) { arriving(it) }
+        if (!profile.known) { learnFirst(heard, echo); return Event.NONE }
+
+        var explained = 0f
+        var rest = 0f
+        for (b in 0 until BANDS) {
+            val limit = echo[b] * power(profile.gain[b])
+            explained += limit
+            rest += maxOf(0f, heard[b] - MARGIN * limit)
         }
-        return false
+        expected = sqrt(explained)
+        unexplained = sqrt(rest)
+        val isHot = isSpeech && unexplained > floor() && rest > SHARE * heard.sum()
+        add(hot, isHot, SPAN)
+        if (!isHot) learn(heard, echo, STEP)
+        if (hot.count { it } < HOT) return Event.NONE
+
+        hot.clear()
+        paused = true
+        pausedFor = 0
+        hits = 0
+        return Event.PAUSE
     }
 
-    private fun aboveEcho(energy: Float, echo: Float, isSpeech: Boolean): Boolean {
-        add(energies, energy, SPAN)
-        add(echoes, echo, SPAN)
-        add(speech, isSpeech, SPAN)
-        if (energies.size < SPAN) return false
-        ratio = sqrt(energies.sum() / (echoes.sum() + SPAN * SILENCE))
-        // Ohne die letzten Fenster: Dort könnte schon der Nutzer sprechen.
-        val before = ratios.take(maxOf(0, ratios.size - SPAN - 3))
-        val usual = if (before.size < SPAN) USUAL_REST else before.sorted()[before.size / 2]
-        add(ratios, ratio, HISTORY)
-        limit = maxOf(if (++sinceReady < FRESH) MIN_RATIO_FRESH else MIN_RATIO, 2 * usual)
-        val level = sqrt(energies.sum() / SPAN)
-        val spoken = ratio > limit && level > maxOf(FLOOR, 0.05f * sqrt(loudestEcho)) &&
-            speech.count { it } > SPAN * 6 / 10
-        run = if (spoken) run + 1 else 0
-        return run >= 3
+    private fun listen(isSpeech: Boolean): Event {
+        pausedFor++
+        // Erst muss verklingen, was noch unterwegs war.
+        if (pausedFor <= FADE) return Event.NONE
+        if (isSpeech && level > floor()) hits++
+        if (hits >= CONFIRM) return Event.INTERRUPT
+        if (pausedFor < FADE + LISTEN) return Event.NONE
+        paused = false
+        // Es war doch das Echo: Beim nächsten Mal erklärt sich dasselbe von selbst.
+        for (i in maxOf(0, mics.size - SPAN) until mics.size) {
+            learn(mics[i], FloatArray(BANDS) { arriving(it, mics.size - 1 - i) }, STEP_WRONG)
+        }
+        mics.clear()
+        references.clear()
+        skip = AFTER_PAUSE
+        return Event.RESUME
     }
 
-    private fun aboveUsual(level: Float, isSpeech: Boolean): Boolean {
-        add(levels, level, HISTORY)
-        val before = levels.take(maxOf(0, levels.size - RECENT))
-        if (before.size < LEARNING) return false
-        val threshold = maxOf(FLOOR_ALONE, 1.8f * before.max())
-        ratio = level
-        limit = threshold
-        add(hits, isSpeech && level >= threshold, 16)
-        return hits.count { it } >= 8
+    /** Leiser spricht niemand mit dem Gerät; in lauter Umgebung entsprechend mehr. */
+    private fun floor() = maxOf(FLOOR, 2 * levels.sorted()[levels.size / 20])
+
+    /** Energie aus dem Lautsprecher, die jetzt (vor [ago] Fenstern) samt Nachhall ankommt. */
+    private fun arriving(band: Int, ago: Int = 0): Float {
+        val newest = references.size - 1 - ago - LOOKAHEAD - profile.lag + 1
+        var most = 0f
+        var fade = 1f
+        for (i in 0 until 7) {
+            if (i >= 3) fade *= 0.4f
+            val reference = references.getOrNull(newest - i) ?: continue
+            most = maxOf(most, reference[band] * fade)
+        }
+        return most
     }
 
-    private fun reset() {
-        energies.clear()
-        echoes.clear()
-        speech.clear()
-        run = 0
-        sinceReady = 0
+    private fun learnFirst(heard: FloatArray, echo: FloatArray) {
+        for (b in 0 until BANDS) if (echo[b] > AUDIBLE) profile.heard[b] += decibels(heard[b] / echo[b])
+        if (profile.heard.maxOf { it.size } < FIRST) return
+        val all = profile.heard.flatMap { it }.sorted()
+        for (b in 0 until BANDS) {
+            val values = profile.heard[b].sorted().ifEmpty { all }
+            profile.gain[b] = values[values.size * 8 / 10]
+        }
+        profile.heard.forEach { it.clear() }
+        profile.known = true
     }
+
+    /** Nachführen auf den Wert, unter dem vier Fünftel der Fenster liegen. */
+    private fun learn(heard: FloatArray, echo: FloatArray, step: Float) {
+        for (b in 0 until BANDS) if (echo[b] > AUDIBLE) {
+            val ratio = decibels(heard[b] / echo[b])
+            profile.gain[b] += if (ratio > profile.gain[b]) 0.8f * step else -0.2f * step
+        }
+    }
+
+    /** Zeitversatz zwischen Wiedergabe und Mikrofon aus dem Lautstärkeverlauf. */
+    private fun findLag() {
+        if (mics.size < HISTORY / 2) return
+        val mic = FloatArray(mics.size) { decibels(mics[it].sum() + AUDIBLE) }
+        val played = FloatArray(references.size) { decibels(references[it].sum() + AUDIBLE) }
+        var best = profile.lag
+        var bestMatch = 0.5f
+        for (lag in -LOOKAHEAD..MAX_LAG) {
+            val shift = LOOKAHEAD + lag
+            val match = correlation(mic, played, shift) + if (lag == profile.lag) 0.05f else 0f
+            if (match > bestMatch) { bestMatch = match; best = lag }
+        }
+        if (best == profile.lag) return
+        profile.lag = best
+        // Mit falschem Versatz gelernt: noch einmal von vorn.
+        profile.known = false
+        profile.heard.forEach { it.clear() }
+        hot.clear()
+    }
+
+    private fun correlation(mic: FloatArray, played: FloatArray, shift: Int): Float {
+        val n = mic.size - MAX_LAG - LOOKAHEAD
+        var sx = 0f; var sy = 0f; var sxx = 0f; var syy = 0f; var sxy = 0f
+        for (i in mic.size - n until mic.size) {
+            val x = mic[i]
+            val y = played[i - shift]
+            sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y
+        }
+        val spread = (sxx - sx * sx / n) * (syy - sy * sy / n)
+        return if (spread <= 0f) 0f else (sxy - sx * sy / n) / sqrt(spread)
+    }
+
+    private fun decibels(x: Float) = 10 * log10(maxOf(x, 1e-10f))
+    private fun power(db: Float) = 10f.pow(db / 10)
 
     private fun <T> add(queue: ArrayDeque<T>, value: T, size: Int) {
         queue.addLast(value)
         if (queue.size > size) queue.removeFirst()
     }
 
-    private fun energy(a: FloatArray, from: Int, to: Int): Float {
-        var sum = 0f
-        for (i in from until to) sum += a[i] * a[i]
-        return sum / (to - from)
-    }
-
     // Zeiten in Fenstern zu 32 ms.
-    private companion object {
-        const val SPEECH = 0.5f
-        const val SPAN = 10
-        const val HISTORY = 125 // 4 s
-        const val RECENT = 19 // 0,6 s
-        const val LEARNING = 25 // 0,8 s
-        const val MIN_RATIO = 0.35f
-        /** In der ersten Sekunde nach einer Anpassung schwankt der Rest noch stark. */
-        const val MIN_RATIO_FRESH = 0.8f
-        const val FRESH = 31
-        const val USUAL_REST = 0.1f
-        const val SILENCE = 1e-6f
-        /** Leiser spricht niemand mit dem Gerät; ohne bekanntes Echo vorsichtiger. */
-        const val FLOOR = 0.003f
-        const val FLOOR_ALONE = 0.004f
-        const val FADE = 0.99f
+    companion object {
+        const val LOOKAHEAD = 2
+        private const val MAX_LAG = 10
+        private const val HISTORY = 100
+        private const val MIN_HISTORY = 16
+        private const val QUIET_SPAN = 100
+        private const val FIRST = 25
+
+        private const val SPEECH = 0.5f
+        /** Erst ab diesem Vielfachen des erwarteten Echos gilt ein Band als nicht erklärt. */
+        private const val MARGIN = 1.5f
+        /** So viel der Energie muss unerklärt sein, in [HOT] der letzten [SPAN] Fenster. */
+        private const val SHARE = 0.25f
+        private const val SPAN = 6
+        private const val HOT = 4
+        /** In der Pause: verklingen lassen, dann höchstens so lange auf Sprache warten. */
+        private const val FADE = 8
+        private const val LISTEN = 14
+        private const val CONFIRM = 4
+        /** Nach der Pause, bis Wiedergabe und Mikrofon wieder zusammenpassen. */
+        private const val AFTER_PAUSE = 12
+        private const val STEP = 0.15f
+        private const val STEP_WRONG = 1.5f
+        private const val FLOOR = 0.004f
+        private const val AUDIBLE = 1e-6f
     }
 }
