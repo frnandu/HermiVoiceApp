@@ -1,34 +1,22 @@
 package de.hermi.voice.settings
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import de.hermi.voice.R
 import de.hermi.voice.config.AppConfig
 
 /**
- * Zeitfenster (First-Token & Stream) plus Benachrichtigung bei fertiger Antwort.
- * Beim Aktivieren der Benachrichtigung wird auf Android 13+ ggf. die
- * Benachrichtigungs-Berechtigung angefragt.
+ * Zeitfenster (First-Token & Stream) für Antworten. Die stille Status-
+ * Benachrichtigung (StreamKeepAliveService) läuft immer und braucht keine
+ * separate Einstellung mehr.
  */
 class NotificationActivity : SettingsSectionActivity() {
 
     override val layoutRes: Int = R.layout.activity_notification
     override val titleRes: Int = R.string.notification_section_title
-
-    private val notificationPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (!granted) {
-                Toast.makeText(this, R.string.notification_permission_denied, Toast.LENGTH_LONG).show()
-            }
-        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,20 +74,6 @@ class NotificationActivity : SettingsSectionActivity() {
             updateFirstTokenLabel()
             updateStreamLabel()
             Toast.makeText(this, R.string.reset_defaults_done, Toast.LENGTH_SHORT).show()
-        }
-
-        findViewById<androidx.appcompat.widget.SwitchCompat>(R.id.notifyAnswerSwitch).apply {
-            isChecked = config.notifyOnAnswer
-            setOnCheckedChangeListener { _, checked ->
-                config.notifyOnAnswer = checked
-                if (checked && Build.VERSION.SDK_INT >= 33 &&
-                    ContextCompat.checkSelfPermission(
-                        this@NotificationActivity, Manifest.permission.POST_NOTIFICATIONS
-                    ) != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }
         }
     }
 }

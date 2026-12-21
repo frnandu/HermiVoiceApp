@@ -92,23 +92,5 @@
             android:text="@string/reset_defaults"
             android:foregroundTint="?attr/colorAccent" />
 
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/notifyAnswerSwitch"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingVertical="8dp"
-            android:text="@string/notify_answer_switch_label"
-            android:textColor="@color/text_primary"
-            android:textSize="16sp" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:text="@string/notify_answer_switch_hint"
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp"
-            android:lineSpacingExtra="1dp" />
-
     </LinearLayout>
 </ScrollView>

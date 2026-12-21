@@ -19,15 +19,16 @@ class ScreenWake(context: Context) {
     private val main = Handler(Looper.getMainLooper())
 
     // Für ein Aufwecken ohne eigenes Fenster (App im Hintergrund) gibt es keinen Ersatz.
+    // BRIGHT statt DIM: Der Bildschirm bleibt beim Vorlesen hell statt abzudunkeln.
     @Suppress("DEPRECATION")
     private val lock = power.newWakeLock(
-        PowerManager.SCREEN_DIM_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+        PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
         "HermiVoice:screen"
     ).apply { setReferenceCounted(false) }
 
-    fun acquire() {
+    fun acquire(ms: Long = MAX_MS) {
         try {
-            lock.acquire(MAX_MS)
+            lock.acquire(ms)
             main.postDelayed({
                 if (lock.isHeld && !power.isInteractive) Log.w("HermiVoice", "Android schaltet den Bildschirm nicht ein")
             }, 1_000L)

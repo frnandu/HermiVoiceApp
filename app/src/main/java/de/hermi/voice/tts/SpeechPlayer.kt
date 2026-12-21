@@ -23,7 +23,9 @@ import kotlin.math.floor
  */
 class SpeechPlayer(
     private val onAudible: (String) -> Unit,
-    private val onEnded: (String) -> Unit
+    private val onEnded: (String) -> Unit,
+    /** Eine mit [mark] gemeldete Stelle (Zeichenposition im Stück) ist jetzt zu hören. */
+    private val onMark: (String, Int) -> Unit = { _, _ -> }
 ) {
     private class Piece(val id: String) {
         var rate = 0
@@ -34,6 +36,8 @@ class SpeechPlayer(
         var audible = false
         var firstFrame = -1L
         var endFrame = Long.MAX_VALUE
+        /** Wortanfänge: Frame im Audio des Stücks → Zeichenposition im Text. */
+        val marks = ArrayDeque<Pair<Long, Int>>()
     }
 
     private val lock = Object()
@@ -87,6 +91,12 @@ class SpeechPlayer(
         val samples = toMono(pcm, piece.encoding, piece.channels)
         if (samples.isNotEmpty()) piece.chunks.addLast(samples)
         lock.notifyAll()
+    }
+
+    /** Ab [frame] (im Audio des Stücks) wird das Zeichen [char] gesprochen. */
+    fun mark(id: String, frame: Long, char: Int) = synchronized(lock) {
+        waiting.firstOrNull { it.id == id }?.marks?.addLast(frame to char)
+        Unit
     }
 
     /** Für das Stück kommt kein Audio mehr. */
@@ -225,6 +235,7 @@ class SpeechPlayer(
     private fun run() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         val audible = ArrayList<String>()
+        val marked = ArrayList<Pair<String, Int>>()
         val ended = ArrayList<String>()
         while (true) {
             synchronized(lock) {
@@ -248,12 +259,14 @@ class SpeechPlayer(
                     finishing.forEach { ended += it.id }
                     finishing.clear()
                 }
-                collect(audible, ended)
+                collect(audible, marked, ended)
             }
             // Ohne Sperre: Die Empfänger dürfen ihrerseits stop() aufrufen.
             audible.forEach(onAudible)
+            marked.forEach { (id, char) -> onMark(id, char) }
             ended.forEach(onEnded)
             audible.clear()
+            marked.clear()
             ended.clear()
             synchronized(lock) { if (waiting.isNotEmpty() || finishing.isNotEmpty()) lock.wait(POLL_MS) }
         }
@@ -305,12 +318,21 @@ class SpeechPlayer(
         return count
     }
 
-    private fun collect(audible: MutableList<String>, ended: MutableList<String>) {
+    private fun collect(
+        audible: MutableList<String>,
+        marked: MutableList<Pair<String, Int>>,
+        ended: MutableList<String>
+    ) {
         val played = track?.let(::playedFrames) ?: 0L
         for (piece in finishing + listOfNotNull(waiting.firstOrNull())) {
             if (!piece.audible && piece.firstFrame in 0 until played) {
                 piece.audible = true
                 audible += piece.id
+            }
+            if (piece.firstFrame >= 0) {
+                while (piece.marks.isNotEmpty() && piece.firstFrame + piece.marks.first().first <= played) {
+                    marked += piece.id to piece.marks.removeFirst().second
+                }
             }
         }
         while (finishing.isNotEmpty() && (track == null || finishing.first().endFrame <= played)) {

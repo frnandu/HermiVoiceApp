@@ -40,6 +40,10 @@ class SpeechOutput(
     context: Context,
     private val onVoiceMissing: (Locale, String?) -> Unit = { _, _ -> },
     private val onSpeakingChanged: (Boolean) -> Unit = {},
+    /** (Main-Thread) Fortschritt des Hörbaren: Text des Stücks, Zeichenposition des
+     *  gerade gesprochenen Wortes; exact = Position stammt aus der Wortmarke der
+     *  Engine (sonst nur „Stück beginnt“, Position 0). */
+    private val onSpeechProgress: (text: String, char: Int, exact: Boolean) -> Unit = { _, _, _ -> },
     private val interruptible: () -> Boolean = { false }
 ) {
 
@@ -69,9 +73,31 @@ class SpeechOutput(
     /** Die aktuelle Antwort spielt über [player]. */
     private var ownPlayback = false
 
+    /** Text je Stück-Kennung, damit beim hörbaren Start des Stücks der passende
+     *  Satz in die Status-Benachrichtigung geht (nicht nur die Enqueue-Reihenfolge). */
+    private val pieceTexts = HashMap<String, String>()
+
+    /** Hörbarer Start eines Stücks: zugehörigen Text mit Position 0 melden. */
+    private fun pieceStarted(utteranceId: String?) {
+        synchronized(lock) {
+            if (!isCurrent(utteranceId)) return
+            isAudible = true
+            pieceTexts[utteranceId]?.let { text -> main.post { onSpeechProgress(text, 0, false) } }
+        }
+    }
+
+    /** Ein Wort des Stücks ist jetzt zu hören. */
+    private fun wordAudible(utteranceId: String?, char: Int) {
+        synchronized(lock) {
+            if (!isCurrent(utteranceId)) return
+            pieceTexts[utteranceId]?.let { text -> main.post { onSpeechProgress(text, char, true) } }
+        }
+    }
+
     private val player = SpeechPlayer(
-        onAudible = { id -> synchronized(lock) { if (isCurrent(id)) isAudible = true } },
-        onEnded = ::ended
+        onAudible = { id -> pieceStarted(id) },
+        onEnded = ::ended,
+        onMark = { id, char -> wordAudible(id, char) }
     )
 
     /** Wiedergabe der aktuellen Antwort; null, wenn die Engine selbst spielt. */
@@ -90,13 +116,20 @@ class SpeechOutput(
 
     /** Zählt fertige Stücke; die Kennung eines Stücks ist „Nummer der Antwort/Stück“. */
     private val progress = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) = synchronized(lock) {
-            if (isCurrent(utteranceId) && !ownPlayback) isAudible = true
+        override fun onStart(utteranceId: String?) {
+            if (!ownPlayback) pieceStarted(utteranceId)
         }
         override fun onBeginSynthesis(utteranceId: String?, sampleRateInHz: Int, audioFormat: Int, channelCount: Int) =
             player.begin(utteranceId.orEmpty(), sampleRateInHz, audioFormat, channelCount)
         override fun onAudioAvailable(utteranceId: String?, audio: ByteArray?) {
             if (audio != null) player.append(utteranceId.orEmpty(), audio)
+        }
+        /** Wortmarke der Engine. Spielt die Engine selbst, kommt sie, wenn das Wort
+         *  gesprochen wird; bei eigener Wiedergabe schon beim Erzeugen — dann merkt
+         *  sich [player] den Frame und meldet das Wort, wenn es wirklich zu hören ist. */
+        override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+            if (ownPlayback) player.mark(utteranceId.orEmpty(), frame.toLong(), start)
+            else wordAudible(utteranceId, start)
         }
         override fun onDone(utteranceId: String?) = synthesized(utteranceId)
         override fun onStop(utteranceId: String?, interrupted: Boolean) = synthesized(utteranceId)
@@ -114,6 +147,7 @@ class SpeechOutput(
     }
 
     private fun ended(utteranceId: String?) = synchronized(lock) {
+        pieceTexts.remove(utteranceId)
         if (isCurrent(utteranceId) && queued > 0) {
             queued--
             updateSpeaking()
@@ -216,10 +250,14 @@ class SpeechOutput(
                 // Inzwischen gestoppt oder durch eine neuere Antwort ersetzt.
                 if (id != request) return
                 for (chunk in chunks) {
-                    val result = say(target.tts, chunk, "$id/${pieces++}")
+                    val pieceId = "$id/${pieces++}"
+                    val result = say(target.tts, chunk, pieceId)
                     if (result == TextToSpeech.SUCCESS) {
                         started = true
                         queued++
+                        // Satz merken; gemeldet wird er erst, wenn er wirklich
+                        // hörbar beginnt (siehe pieceStarted).
+                        pieceTexts[pieceId] = chunk
                     } else {
                         Log.w(TAG, "TTS speak() status=$result (0=SUCCESS)")
                     }
@@ -371,6 +409,7 @@ class SpeechOutput(
         receiving = false
         started = false
         queued = 0
+        pieceTexts.clear()
         stopEngines()
         player.stop()
         updateSpeaking()

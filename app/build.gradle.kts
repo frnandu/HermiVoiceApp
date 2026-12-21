@@ -49,9 +49,24 @@ android {
         debug {
             // Eigene App-ID: Debug-Build lässt sich neben dem Release installieren.
             applicationIdSuffix = ".debug"
+            // Schlankes Debug-APK: nur arm64 (Zielgerät) statt aller ABIs
+            // (x86/x86_64 sind Emulator-Bibliotheken, armeabi-v7a 32-bit-Legacy).
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+            packaging {
+                jniLibs {
+                    // Native Debug-Symbole aus den .so-Dateien entfernen
+                    // (Debug-Build behält sie normalerweise — kostet ~40 MB).
+                    keepDebugSymbols.clear()
+                }
+            }
         }
         release {
             isMinifyEnabled = false
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -90,6 +105,7 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.media:media:1.7.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")

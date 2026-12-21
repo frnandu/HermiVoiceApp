@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.Environment
 import android.os.Handler
+import android.os.PowerManager
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -246,6 +247,11 @@ class MainActivity : AppCompatActivity() {
     /** Die aktuelle Aufnahme hat das Vorlesen unterbrochen: Stoppwörter gelten. */
     private var interruptedReading = false
     private var speaking = false
+
+    /** Bildschirm-Wachhalt-Frist während des Vorlesens (wird je Satz erneuert). */
+    private companion object {
+        const val TTS_SCREEN_MS = 5 * 60_000L
+    }
     private var state = State.READY
     /** Laufende Aufnahme nach einem Aktivierungswort; sie endet von selbst (null = keine). */
     @Volatile private var handsFreeTake: HandsFreeTake? = null
@@ -346,7 +352,21 @@ class MainActivity : AppCompatActivity() {
         }, onSpeakingChanged = { speaking ->
             ttsStop.visibility = if (speaking) View.VISIBLE else View.GONE
             this.speaking = speaking
+            updateScreenWakeLock(speaking)
+            // Endet das Vorlesen und es läuft weder Stream noch Aufnahme: Status-
+            // Benachrichtigung und Service aufräumen (Vorlesen überdauert oft den Stream).
+            if (!speaking && !isStreaming() && !recording) {
+                StreamKeepAliveService.stop(this)
+            }
             setState(state)
+        }, onSpeechProgress = { text, char, exact ->
+            // Neues Stück hörbar: Bildschirm-Wachhalt-Frist erneuern (langes Vorlesen).
+            if (!exact) {
+                ttsScreenHeld = true
+                screenWake.acquire(TTS_SCREEN_MS)
+            }
+            // Gerade gesprochene Zeile in die Medienkarte der Status-Benachrichtigung.
+            StreamKeepAliveService.onSpeechProgress(this, text, char, exact)
         }, interruptible = { config.handsFree && config.interruptReading && WakeWordService.isRunning })
         // Aufnahme-Feintuning (Tail/Stille/Gain) aktuell aus den Einstellungen übernehmen.
         // Wird vor jedem Start erneut gesetzt, damit manuelle Änderungen LIVE greifen.
@@ -1087,6 +1107,27 @@ class MainActivity : AppCompatActivity() {
         activeStreamCancel?.cancel()
     }
 
+    /** Bildschirm während des Vorlesens wachhalten (auch gesperrtes Display
+     *  wieder einschalten), damit die Status-Benachrichtigung lesbar bleibt.
+     *  Das Vorlesen dauert oft länger als [ScreenWake]s Notbremse — deshalb
+     *  mit größerer Frist, die beim nächsten gelesenen Satz erneuert wird.
+     *  Eigenes Flag: Das Freigeben darf die Wake-Wachhalt-Frist einer LAUFENDEN
+     *  Aufnahme nicht killen (gemeinsamer WakeLock). */
+    @Volatile private var ttsScreenHeld = false
+
+    private fun updateScreenWakeLock(active: Boolean) {
+        if (active) {
+            ttsScreenHeld = true
+            screenWake.acquire(TTS_SCREEN_MS)
+        } else if (ttsScreenHeld) {
+            ttsScreenHeld = false
+            // Läuft eine Aufnahme, hat sie den Bildschirm selbst wachgehalten —
+            // deren Frist nicht wegwerfen. (onSpeakingChanged kommt asynchron,
+            // nach dem screenWake.acquire() des Aufnahme-Starts.)
+            if (!recording) screenWake.release()
+        }
+    }
+
     /** Blendet den Stopp-Zustand am umgenutzten Aktionsbutton ein/aus.
      *  Sprachmodus: die Aufnahmetaste zeigt "✕ Stopp"; Tastaturmodus: der
      *  Senden-Button zeigt das Stopp-X. Beide brechen bei einem Tippen die
@@ -1221,6 +1262,10 @@ class MainActivity : AppCompatActivity() {
         handsFreeTake = take
         reportWithSound = take != null
         setState(State.LISTENING)
+        // Stille Status-Benachrichtigung auf „Hört zu“ setzen (Hintergrund sichtbar).
+        StreamKeepAliveService.showListening(this)
+        // Abbrechen-Button der Benachrichtigung: Aufnahme verwerfen statt senden.
+        StreamKeepAliveService.cancelHandler = { runOnUiThread { cancelListening() } }
         recordButton.text = getString(R.string.hold_to_talk)
         // Sprachausgabe stoppen: eine neue Aufnahme bricht eine evtl. noch
         // laufende Wiedergabe der vorherigen Antwort ab.
@@ -1269,7 +1314,11 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    partial?.let { p -> runOnUiThread { liveText?.text = p } }
+                    partial?.let { p ->
+                        runOnUiThread { liveText?.text = p }
+                        // Zwischentext auch in der Status-Benachrichtigung zeigen.
+                        StreamKeepAliveService.updateRecognizedText(this@MainActivity, p)
+                    }
                 },
                 onAmplitude = ::showAmplitude
             )
@@ -1320,7 +1369,10 @@ class MainActivity : AppCompatActivity() {
             val tuning = config.recordingParams()
             val session = OsttDictation(
                 applicationContext, component, tuning.silenceFactor, tuning.silenceFloorAbs,
-                onPartial = { liveText?.text = it },
+                onPartial = {
+                    liveText?.text = it
+                    StreamKeepAliveService.updateRecognizedText(applicationContext, it)
+                },
                 onResult = { text ->
                     osttSession = null
                     onSpeechRecognized(text)
@@ -1382,16 +1434,47 @@ class MainActivity : AppCompatActivity() {
         audioSource.stop(onStopped)
     }
 
+    /** Abbruch über den Benachrichtigungs-Button während „Hört zu“: die laufende
+     *  Aufnahme verwerfen, OHNE den erkannten Text zu senden. */
+    private fun cancelListening() {
+        if (!recording) return
+        recording = false
+        handsFreeTake = null
+        interruptedReading = false
+        reportWithSound = false
+        recordButton.alpha = 1f
+        hapticFeedback(90)
+        osttSession?.cancel()
+        osttSession = null
+        // Lokalen Erkennungs-Stream sauber freigeben (wie im Mikrofon-Fehlerpfad).
+        val stream = streamRef
+        synchronized(recognizerLock) {
+            if (stream != null && !recognizerReleased) {
+                try { stream.release() } catch (_: Exception) {}
+            }
+            streamRef = null
+        }
+        audioSource.stop {
+            runOnUiThread {
+                removeLiveMessage()
+                setState(State.READY)
+                reportHandsFree(sent = false)
+            }
+        }
+    }
+
     /** Fertig erkannter Text (beide Erkenner): Live-Vorschau ersetzen und senden. */
     private fun onSpeechRecognized(text: String) {
         removeLiveMessage()
         if (text.isBlank()) {
             setState(State.READY)
+            StreamKeepAliveService.stop(this)
             reportHandsFree(sent = false)
             return
         }
         if (interruptedReading && StopWords.matches(text, config.stopWords)) {
             setState(State.READY)
+            StreamKeepAliveService.stop(this)
             reportHandsFree(sent = false, Chime.STOPPED)
             return
         }
@@ -1416,6 +1499,8 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             recordButton.alpha = 1f
             setState(State.RECOGNIZING)
+            // Benachrichtigung: Aufnahme fertig, Erkennung läuft.
+            StreamKeepAliveService.showRecognizing(this@MainActivity)
         }
         osttSession?.let { session ->
             audioSource.stop { session.finish() }
@@ -1461,6 +1546,7 @@ class MainActivity : AppCompatActivity() {
                     runOnUiThread {
                         removeLiveMessage()
                         setState(State.ERROR)
+                        StreamKeepAliveService.stop(this@MainActivity)
                         reportHandsFree(sent = false)
                         addMessage(isUser = false, label = getString(R.string.app_name), text = getString(R.string.error_recognition_failed, e.message ?: "?"))
                     }
@@ -1658,10 +1744,14 @@ class MainActivity : AppCompatActivity() {
         firstTokenCountdown.start()
         // Foreground-Service: hält den Prozess während des Streams am Leben, damit
         // die Verbindung beim Wechsel in den Hintergrund nicht abreißt.
-        StreamKeepAliveService.cancelHandler = { runOnUiThread { cancelStream() } }
-        // Im freihändigen Modus hält bereits dessen Dienst den Prozess; ein weiterer
-        // dürfte aus dem Hintergrund gar nicht starten.
-        if (!WakeWordService.isRunning) StreamKeepAliveService.start(this)
+        // Abbrechen: laufende Antwort abbrechen UND Vorlesen beenden — nach dem
+        // Stream-Ende liest die Stimme oft noch weiter.
+        StreamKeepAliveService.cancelHandler = { runOnUiThread { cancelStream(); speechOutput?.stop() } }
+        // Stopp-Button der Benachrichtigung beendet nur das Vorlesen.
+        StreamKeepAliveService.stopTtsHandler = { runOnUiThread { speechOutput?.stop() } }
+        // Status-Benachrichtigung als Medienkarte für die ganze Antwort-Phase; der
+        // Service wird bei Bedarf gestartet bzw. im Hintergrund ohne FGS gezeigt.
+        StreamKeepAliveService.showResponding(this)
         thread {
             // Abbruch-Token für den Stopp-Button: wird in alle sendMessageStream-
             // Aufrufe gereicht; cancel() (siehe setStreamingUi/Stopp-Button) beendet
@@ -1921,7 +2011,9 @@ class MainActivity : AppCompatActivity() {
             // bevor die Status-/Historie-Logik greift.
             activeStreamCancel = null
             activeStreamSessionId = null
-            StreamKeepAliveService.stop(this)
+            // Die Status-Benachrichtigung bleibt stehen: Das Vorlesen dauert oft
+            // länger als der Stream. Aufräumen übernimmt onSpeakingChanged bzw.
+            // der Fallback unten.
             runOnUiThread {
                 // Countdown beenden, falls die Schleife ohne Token endete
                 // (Fehler/Fallback) — er darf keine spätere Anzeige überschreiben.
@@ -2006,15 +2098,9 @@ class MainActivity : AppCompatActivity() {
                             if (speech == null && config.ttsReadAnswer && isViewing()) {
                                 speechOutput?.speak(answer, text)
                             }
-                            // Benachrichtigung bei fertiger Antwort: nur, wenn die
-                            // App gerade nicht sichtbar ist (Nutzer ist weg) und der
-                            // Toggle aktiv ist. Läuft auf dem Sende-Thread, das
-                            // Posten selbst ist thread-sicher.
-                            // Auch bei laufender App, wenn die Antwort zu einer gerade
-                            // nicht sichtbaren Session gehört (Hintergrund-Antwort).
-                            if ((!appInForeground || !isViewing()) && config.notifyOnAnswer) {
-                                NotificationHelper.notifyAnswer(this, answer)
-                            }
+                            // Keine separate „Antwort fertig“-Benachrichtigung mehr:
+                            // Die stille Status-Benachrichtigung zeigt den kompletten
+                            // Gesprächsverlauf (siehe StreamKeepAliveService).
                         }
                     }
                     partialReceived -> {
@@ -2087,6 +2173,14 @@ class MainActivity : AppCompatActivity() {
                 // erneutes Antippen weitergeschrieben werden kann (der Senden-
                 // Button hatte den Fokus gezogen und die Tastatur geschlossen).
                 if (activeSession === sendSession) restoreKeyboardFocus()
+                // Fallback-Aufräumen der Status-Benachrichtigung: Feuert onSpeakingChanged
+                // nicht (z. B. TTS deaktiviert oder Lesen schon vorbei), verschwindet die
+                // Benachrichtigung nach kurzer Frist, sobald nichts mehr läuft.
+                chatContainer.postDelayed({
+                    if (!isStreaming() && !recording && !speaking && speechOutput?.isBusy != true) {
+                        StreamKeepAliveService.stop(this@MainActivity)
+                    }
+                }, 2500)
             }
         }
     }
@@ -3566,6 +3660,16 @@ class MainActivity : AppCompatActivity() {
         if (state == State.ERROR) followUpPending = false
         updateWakeListening()
         updateBargeIn()
+        // Zentrale Aufräum-Stelle für die Status-Benachrichtigung: Sobald nichts
+        // mehr läuft (keine Aufnahme, kein Stream, kein Vorlesen) und ein Ruhe-
+        // Zustand erreicht ist, verschwindet sie. Deckt alle Ende-Pfade ab
+        // (leere Erkennung, Fehler, OSTT-Fehler, Mikrofon-Fehler, …), auch wenn
+        // der jeweilige Pfad selbst kein StreamKeepAliveService.stop() ruft.
+        if ((state == State.READY || state == State.ERROR) &&
+            !recording && !isStreaming() && !speaking && speechOutput?.isBusy != true
+        ) {
+            StreamKeepAliveService.stop(this)
+        }
         statusText.text = if (state != State.ERROR && canListenForWakeWord()) {
             getString(R.string.wake_say, wakePhrasesLabel())
         } else {

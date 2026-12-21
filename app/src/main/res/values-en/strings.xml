@@ -354,6 +354,9 @@
     <string name="stream_channel_name">Ongoing answer</string>
     <string name="stream_notification_title">Hermes is answering…</string>
     <string name="stream_notification_cancel">Cancel</string>
+    <string name="notif_state_listening">Listening…</string>
+    <string name="notif_state_recognizing">Recognizing speech…</string>
+    <string name="notif_stop_reading">Stop reading</string>
 
     <!-- ── Language (app UI) ── -->
     <string name="language_section_title">Language</string>

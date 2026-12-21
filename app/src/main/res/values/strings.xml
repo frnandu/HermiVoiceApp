@@ -354,6 +354,9 @@
     <string name="stream_channel_name">Laufende Antwort</string>
     <string name="stream_notification_title">Hermes antwortet …</string>
     <string name="stream_notification_cancel">Abbrechen</string>
+    <string name="notif_state_listening">Hört zu …</string>
+    <string name="notif_state_recognizing">Erkenne Sprache …</string>
+    <string name="notif_stop_reading">Vorlesen stoppen</string>
 
     <!-- ── Sprache (App-Oberfläche) ── -->
     <string name="language_section_title">Sprache</string>
