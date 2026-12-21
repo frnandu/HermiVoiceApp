@@ -9,6 +9,7 @@ import android.util.Log
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 /**
  * Spielt von der Engine nur erzeugtes Audio selbst ab. Anders als bei der Wiedergabe durch
@@ -52,6 +53,11 @@ class SpeechPlayer(
     /** Wann angehalten wurde und welcher Frame da zu hören war. */
     private var pausedAt = 0L
     private var frameAtPause = 0.0
+    /** Seit wann (ununterbrochen) gespielt wird. */
+    private var playingSince = 0L
+    /** Frames zwischen Abspielposition und dem, was wirklich zu hören ist (< 0 = unbekannt). */
+    private var latency = -1.0
+    private var oddTimestamps = 0
     private var running = false
     private var released = false
 
@@ -99,6 +105,7 @@ class SpeechPlayer(
     fun resume() = synchronized(lock) {
         if (!paused) return
         paused = false
+        playingSince = System.nanoTime()
         track?.play()
         lock.notifyAll()
     }
@@ -142,12 +149,26 @@ class SpeechPlayer(
     }
 
     /** Welcher Frame zum Zeitpunkt [nanos] zu hören ist. */
-    private fun frameAt(track: AudioTrack, nanos: Long): Double =
-        if (track.getTimestamp(timestamp)) {
-            timestamp.framePosition + (nanos - timestamp.nanoTime) * rate / 1e9
-        } else {
-            playedFrames(track) - rate * USUAL_LATENCY_S + (nanos - System.nanoTime()) * rate / 1e9
+    private fun frameAt(track: AudioTrack, nanos: Long): Double {
+        val now = System.nanoTime()
+        val played = playedFrames(track)
+        // Nach dem Fortsetzen liefert Android eine Weile noch den Zeitstempel von vor der Pause;
+        // hochgerechnet läge er um deren ganze Dauer daneben.
+        if (track.getTimestamp(timestamp) && timestamp.nanoTime > playingSince + SETTLE_NANOS) {
+            val measured = played - (timestamp.framePosition + (now - timestamp.nanoTime) * rate / 1e9)
+            val plausible = measured in 0.0..rate * MAX_LATENCY_S &&
+                (latency < 0 || abs(measured - latency) < rate * JITTER_S)
+            if (plausible) {
+                latency = if (latency < 0) measured else latency + (measured - latency) * 0.05
+                oddTimestamps = 0
+            } else if (++oddTimestamps > 30) { // dauerhaft anders, z. B. anderes Ausgabegerät
+                latency = -1.0
+                oddTimestamps = 0
+            }
         }
+        val behind = if (latency < 0) rate * USUAL_LATENCY_S else latency
+        return played - behind + (nanos - now) * rate / 1e9
+    }
 
     private fun run() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -269,6 +290,8 @@ class SpeechPlayer(
             .build()
             .also { it.play() }
         this.rate = rate
+        playingSince = System.nanoTime()
+        latency = -1.0
         written = 0
         padding = 0
         history = ShortArray(rate * 4)
@@ -292,6 +315,10 @@ class SpeechPlayer(
         private const val IDLE_MS = 2_000L
         private const val PAD_FRAMES = 1_024
         private const val USUAL_LATENCY_S = 0.06
+        private const val MAX_LATENCY_S = 0.6
+        /** Die Abspielposition rückt in Schritten vor; so viel darf die Messung schwanken. */
+        private const val JITTER_S = 0.05
+        private const val SETTLE_NANOS = 100_000_000L
         /** So lange klingt nach dem Anhalten noch, was schon unterwegs war. */
         private const val FADE_NANOS = 150_000_000L
 

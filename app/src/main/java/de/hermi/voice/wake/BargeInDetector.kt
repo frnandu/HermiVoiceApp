@@ -15,6 +15,8 @@ import kotlin.math.sqrt
  * erklärbare Sprache genügt für [Event.PAUSE]. In der Stille danach wartet er das Ende des
  * Gesagten ab ([Event.CHECK]). Ob es dem Gerät galt, lässt sich an der Lautstärke nicht
  * ablesen; das entscheidet der Aufrufer am erkannten Text und ruft dann [resume] auf.
+ * Nach einem Irrtum pausiert er eine Weile nicht mehr (jedes Mal länger) und meldet einen
+ * Verdacht nur noch mit [Event.CHECK], ohne das Vorlesen anzuhalten.
  * Die Grenzwerte stammen aus Simulationen mit echter Sprache, Aufnahmen aus einer Cafeteria
  * und den auf einem Pixel 9 gemessenen Pegeln.
  *
@@ -34,6 +36,9 @@ class BargeInDetector(
         internal val ratios = Array(BANDS) { ArrayDeque<Float>() }
         internal val peak = FloatArray(BANDS)
         internal var known = false
+        /** Der Zeitversatz ist gemessen, oder es gibt kein messbares Echo (Kopfhörer). */
+        internal var aligned = false
+        internal var windows = 0
         internal var lag = 0
     }
 
@@ -47,7 +52,10 @@ class BargeInDetector(
     val lagMs: Int
         get() = profile.lag * WakeModel.WINDOW / 16
     val isReady: Boolean
-        get() = profile.known
+        get() = profile.known && profile.aligned
+    /** Bei [Event.CHECK]: So viele Fenster vor und nach dem Verdacht gehören dazu. */
+    var span = 0
+        private set
     /** Bei [Event.CHECK]: Es war deutlich Sprache zu hören, nicht nur ein Verdacht. */
     var isClear = false
         private set
@@ -68,6 +76,11 @@ class BargeInDetector(
     /** Was in der letzten Pause zu hören war, je Fenster. */
     private val during = ArrayList<FloatArray>()
     private var rejected = 0
+    /** Irrtümer in Folge und bis wann deshalb nicht mehr pausiert wird. */
+    private var needless = 0
+    private var noPauseUntil = 0
+    /** Läuft nach einem Verdacht ohne Pause bis zur Prüfung herunter. */
+    private var checkIn = 0
     private var lastRejected = 0
     /** Umgebung (andere Leute, Musik) je Band, gemessen in den Pausen. */
     private val crowd = FloatArray(BANDS)
@@ -96,7 +109,8 @@ class BargeInDetector(
 
         val echo = FloatArray(BANDS) { arriving(it) }
         learn(heard, echo)
-        if (!profile.known) return Event.NONE
+        if (++profile.windows >= NO_ECHO) profile.aligned = true
+        if (!isReady) return Event.NONE
 
         if (windows % 8 == 0) measureNoise()
         var explained = 0f
@@ -113,7 +127,19 @@ class BargeInDetector(
         add(hot, isHot, SPAN)
         add(rests, rest, SPAN)
         add(echoes, explained, SPAN)
+        if (checkIn > 0) {
+            if (--checkIn > 0) return Event.NONE
+            hot.clear()
+            span = LEAD + WITHOUT_PAUSE
+            isClear = false
+            isStillTalking = false
+            return Event.CHECK
+        }
         if (hot.count { it } < HOT) return Event.NONE
+        if (windows < noPauseUntil) {
+            checkIn = WITHOUT_PAUSE
+            return Event.NONE
+        }
 
         clarity = sqrt(rests.sum() / (echoes.sum() + AUDIBLE))
         hot.clear()
@@ -136,6 +162,7 @@ class BargeInDetector(
         if (silence < enough && !isStillTalking) return Event.NONE
         isClear = voiced > 0 || clarity > CLEAR
         silence = -1 // nur einmal melden
+        span = LEAD + pausedFor
         return Event.CHECK
     }
 
@@ -153,8 +180,8 @@ class BargeInDetector(
             val sorted = during.map { it[b] }.sorted()
             crowd[b] = maxOf(crowd[b], sorted[if (isChatter) sorted.size * 9 / 10 else sorted.size / 2])
         }
-        mics.clear()
-        references.clear()
+        if (windows > noPauseUntil + FORGET) needless = 0
+        noPauseUntil = windows + minOf(LONGEST_HOLD, FIRST_HOLD shl minOf(needless++, 10))
         skip = AFTER_PAUSE
     }
 
@@ -216,6 +243,7 @@ class BargeInDetector(
             val match = correlation(mic, played, shift) + if (lag == profile.lag) 0.05f else 0f
             if (match > bestMatch) { bestMatch = match; best = lag }
         }
+        if (bestMatch > 0.5f) profile.aligned = true
         if (best == profile.lag) return
         val similar = abs(best - profile.lag) <= 1
         profile.lag = best
@@ -253,7 +281,14 @@ class BargeInDetector(
         private const val HISTORY = 100
         private const val MIN_HISTORY = 16
         private const val QUIET_SPAN = 100
-        private const val FIRST = 25
+        private const val FIRST = 40
+        private const val NO_ECHO = 120
+        /** So viele Fenster vor dem Verdacht gehören schon zum Gesagten. */
+        private const val LEAD = 8
+        private const val WITHOUT_PAUSE = 28
+        /** Nach dem ersten Irrtum 4 s keine Pause, dann 8, 16, … bis 60 s. */
+        private const val FIRST_HOLD = 125
+        private const val LONGEST_HOLD = 1_875
 
         private const val SPEECH = 0.5f
         /** Erst ab diesem Vielfachen des erwarteten Echos gilt ein Band als nicht erklärt. */

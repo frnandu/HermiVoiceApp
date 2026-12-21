@@ -74,24 +74,35 @@ class BargeInDetectorTest {
     @Test
     fun staysSensitiveAfterNeedlessPauses() {
         run(5.0, echo = 0.3f)
-        repeat(20) {
+        repeat(8) {
             // In der Tonlage der Vorlesestimme, sonst verwechselt sie niemand.
-            assertEquals(listOf(Event.PAUSE), run(0.2, echo = 0.3f, user = 0.045f, pitch = 500))
-            assertEquals(listOf(Event.CHECK), run(1.0, echo = 0.3f))
+            val events = run(0.2, echo = 0.3f, user = 0.045f, pitch = 500) + run(1.2, echo = 0.3f)
+            assertTrue("Versuch $it: $events", Event.CHECK in events)
             resume()
             run(1.0, echo = 0.3f)
         }
     }
 
-    /** Redet die Umgebung ununterbrochen, soll nicht alle paar Sekunden pausiert werden. */
+    /** Das Vorlesen darf sich nie Wort für Wort selbst unterbrechen. */
+    @Test
+    fun checksWithoutPausingAfterAMistake() {
+        run(5.0, echo = 0.3f)
+        assertEquals(listOf(Event.PAUSE, Event.CHECK), run(3.0, echo = 0.3f, user = 0.03f))
+        resume()
+        // Lauter als alles bisher, also wieder verdächtig.
+        assertEquals(listOf(Event.CHECK), run(3.0, echo = 0.3f, user = 0.12f))
+        assertTrue(playing)
+        run(5.0, echo = 0.3f)
+        assertEquals(Event.PAUSE, run(3.0, echo = 0.3f, user = 0.25f).first())
+    }
+
+    /** Redet die Umgebung ununterbrochen, soll nicht alle paar Sekunden geprüft werden. */
     @Test
     fun getsUsedToPeopleTalkingNearby() {
         run(5.0, echo = 0.3f)
         assertEquals(listOf(Event.PAUSE, Event.CHECK), run(5.0, echo = 0.3f, user = 0.03f))
         resume()
         assertEquals(emptyList<Event>(), run(4.0, echo = 0.3f, user = 0.03f))
-        // Wer deutlich lauter ist, kommt trotzdem durch.
-        assertEquals(Event.PAUSE, run(1.0, echo = 0.3f, user = 0.09f).first())
     }
 
     @Test

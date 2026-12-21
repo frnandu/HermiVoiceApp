@@ -157,7 +157,6 @@ class BargeInSource(
             val held = ArrayDeque<FloatArray>()
             /** Die letzten Sekunden, um die Vorlesestimme aus einer Aufnahme herauszurechnen. */
             val recent = ArrayDeque<Pair<FloatArray, FloatArray?>>()
-            var sincePause = 0
             var tail = TAIL
             var frames = 0L
             var count = 0
@@ -178,7 +177,6 @@ class BargeInSource(
                     val known = player.read(time + BargeInDetector.LOOKAHEAD * WINDOW_NANOS, played)
                     recent.addLast(block to if (known) played.copyOf() else null)
                     if (recent.size > MEMORY) recent.removeFirst()
-                    sincePause++
                     val event = current.accept(block, if (known) played else null)
                     if (event != BargeInDetector.Event.NONE || ++count % 16 == 0) log(event, current)
                     when (event) {
@@ -186,15 +184,16 @@ class BargeInSource(
                             player.pause()
                             paused = true
                             pauses++
-                            sincePause = 0
                             resumeAt = Long.MAX_VALUE
                         }
                         BargeInDetector.Event.CHECK -> {
-                            if (anySpeech && current.isStillTalking) {
+                            if (!paused) {
+                                check(clip(recent, current)) { answers += 0 to it }
+                            } else if (anySpeech && current.isStillTalking) {
                                 interrupted = true
                             } else {
                                 val number = pauses
-                                check(clip(recent, sincePause + LEAD, current)) { answers += number to it }
+                                check(clip(recent, current)) { answers += number to it }
                                 val wait = if (!current.isClear) 0L else if (anySpeech) TALK_WAIT_MS else CLEAR_WAIT_MS
                                 resumeAt = SystemClock.elapsedRealtime() + wait
                             }
@@ -251,10 +250,11 @@ class BargeInSource(
         ))
     }
 
-    /** Stellt die letzten [windows] Fenster zum Erkennen bereit; gerechnet wird erst beim Aufruf. */
+    /** Stellt das zuletzt Gehörte zum Erkennen bereit; gerechnet wird erst beim Aufruf. */
     private fun clip(
-        recent: Collection<Pair<FloatArray, FloatArray?>>, windows: Int, detector: BargeInDetector
+        recent: Collection<Pair<FloatArray, FloatArray?>>, detector: BargeInDetector
     ): () -> FloatArray {
+        val windows = detector.span
         val blocks = recent.toList()
         val delay = (BargeInDetector.LOOKAHEAD * WakeModel.WINDOW + detector.lagMs * WakeModel.SAMPLE_RATE / 1000)
         return {
@@ -282,8 +282,6 @@ class BargeInSource(
         /** So viele Fenster vor dem Anhalten gehören schon zur Nachricht (Wortanfang). */
         const val BEFORE = 12
         const val TAIL = 9
-        /** Für die Prüfung genügt weniger Vorlauf, denn dort stört die Vorlesestimme noch. */
-        const val LEAD = 8
         const val MEMORY = 190 // 6 s
         const val SILENCE = 3_200
         /** So lange wartet das Vorlesen auf den erkannten Text, wenn deutlich gesprochen wurde. */
