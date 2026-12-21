@@ -13,7 +13,7 @@ class BargeInDetectorTest {
 
     private val random = Random(1)
     private var probability = 0.9f
-    private val detector = BargeInDetector(BargeInDetector.Profile()) { probability }
+    private var detector = BargeInDetector(BargeInDetector.Profile(), mayPause = true) { probability }
     private var window = 0
     private var playing = true
 
@@ -116,5 +116,18 @@ class BargeInDetectorTest {
     fun worksWithHeadphones() {
         run(5.0, echo = 0f)
         assertEquals(listOf(Event.PAUSE), run(1.0, echo = 0f, user = 0.01f))
+    }
+
+    /** Ohne Pausen darf er nie abstumpfen: Auch der zwanzigste Versuch zählt, gleich laut. */
+    @Test
+    fun neverNeedsShoutingWithoutPauses() {
+        detector = BargeInDetector(BargeInDetector.Profile(), mayPause = false) { probability }
+        run(5.0, echo = 0.3f)
+        repeat(20) {
+            val events = run(0.4, echo = 0.3f, user = 0.03f) + run(1.2, echo = 0.3f)
+            assertEquals("Versuch $it", listOf(Event.CHECK), events)
+            assertTrue(playing)
+            run(1.0, echo = 0.3f)
+        }
     }
 }

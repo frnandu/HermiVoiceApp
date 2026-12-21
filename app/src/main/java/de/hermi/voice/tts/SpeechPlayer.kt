@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.floor
 
 /**
  * Spielt von der Engine nur erzeugtes Audio selbst ab. Anders als bei der Wiedergabe durch
@@ -133,19 +134,68 @@ class SpeechPlayer(
      * false, wenn gerade nichts spielt.
      */
     fun read(nanos: Long, out: FloatArray): Boolean = synchronized(lock) {
-        val track = track ?: return false
-        val first = if (paused) {
-            if (nanos > pausedAt + FADE_NANOS) return false
-            frameAtPause + (nanos - pausedAt) * rate / 1e9
-        } else {
-            frameAt(track, nanos)
-        }
-        val oldest = maxOf(0L, written - history.size)
-        for (i in out.indices) {
-            val frame = (first + i * rate / 16_000.0).toLong()
-            out[i] = if (frame in oldest until written) history[(frame % history.size).toInt()] / 32768f else 0f
-        }
+        val first = position(nanos)
+        if (first.isNaN()) return false
+        copy(first, out)
         true
+    }
+
+    /** Welcher Frame zum Zeitpunkt [nanos] zu hören ist; NaN, wenn gerade nichts spielt. */
+    private fun position(nanos: Long): Double {
+        val track = track ?: return Double.NaN
+        if (!paused) return frameAt(track, nanos)
+        if (nanos > pausedAt + FADE_NANOS) return Double.NaN
+        return frameAtPause + (nanos - pausedAt) * rate / 1e9
+    }
+
+    private fun copy(first: Double, out: FloatArray) {
+        val oldest = maxOf(0L, written - history.size)
+        fun at(frame: Long) =
+            if (frame in oldest until written) history[(frame % history.size).toInt()] / 32768f else 0f
+        for (i in out.indices) {
+            val exact = first + i * rate / 16_000.0
+            val frame = floor(exact).toLong()
+            val between = (exact - frame).toFloat()
+            out[i] = at(frame) * (1 - between) + at(frame + 1) * between
+        }
+    }
+
+    /**
+     * Wie [read], aber lückenlos: Jeder Aufruf setzt genau dort fort, wo der vorige endete.
+     * Die gemessenen Zeiten schwanken sonst, und schon Bruchteile einer Millisekunde
+     * machen es unmöglich, das Echo herauszurechnen.
+     */
+    inner class Follower {
+        private var next = Double.NaN
+        private var drift = 0.0
+        /** Beim letzten [read] musste der Zeitbezug berichtigt werden. */
+        var jumped = false
+            private set
+
+        fun read(nanos: Long, out: FloatArray): Boolean = synchronized(lock) {
+            jumped = false
+            val measured = position(nanos)
+            if (measured.isNaN()) {
+                next = Double.NaN
+                return false
+            }
+            val off = measured - next
+            if (next.isNaN() || abs(off) > rate * MAX_OFF_S) {
+                next = measured
+                drift = 0.0
+                jumped = true
+            } else {
+                drift += (off - drift) * 0.05
+                if (abs(drift) > rate * MAX_DRIFT_S) {
+                    next += drift
+                    drift = 0.0
+                    jumped = true
+                }
+            }
+            copy(next, out)
+            next += out.size * rate / 16_000.0
+            true
+        }
     }
 
     /** Welcher Frame zum Zeitpunkt [nanos] zu hören ist. */
@@ -161,6 +211,8 @@ class SpeechPlayer(
             if (plausible) {
                 latency = if (latency < 0) measured else latency + (measured - latency) * 0.05
                 oddTimestamps = 0
+                // Genauer als die Abspielposition, die nur in Schritten vorrückt.
+                return timestamp.framePosition + (nanos - timestamp.nanoTime) * rate / 1e9
             } else if (++oddTimestamps > 30) { // dauerhaft anders, z. B. anderes Ausgabegerät
                 latency = -1.0
                 oddTimestamps = 0
@@ -318,6 +370,9 @@ class SpeechPlayer(
         private const val MAX_LATENCY_S = 0.6
         /** Die Abspielposition rückt in Schritten vor; so viel darf die Messung schwanken. */
         private const val JITTER_S = 0.05
+        /** Ab diesem Fehler springt [Follower] sofort bzw. sobald er anhält. */
+        private const val MAX_OFF_S = 0.03
+        private const val MAX_DRIFT_S = 0.006
         private const val SETTLE_NANOS = 100_000_000L
         /** So lange klingt nach dem Anhalten noch, was schon unterwegs war. */
         private const val FADE_NANOS = 150_000_000L

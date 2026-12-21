@@ -41,7 +41,8 @@ class SpeechCheck(context: Context, component: ComponentName) {
             session = null
             if (closed) return
             request.onText(text)
-            next?.let { next = null; start(it) }
+            // [onText] kann schon die nächste Anfrage gestellt haben.
+            if (session == null) next?.let { next = null; start(it) }
         }
         try {
             session = OsttSession(recognizer, onResult = ::done, onFailure = { code ->

@@ -24,4 +24,11 @@ class StopWordsTest {
 
     @Test
     fun emptyListNeverStops() = assertFalse(StopWords.matches("stop", ""))
+
+    @Test
+    fun findsWordsTheAnswerSaysItself() {
+        assertTrue(StopWords.mentions("Na trzecim stopniu schodów", "Stop."))
+        assertFalse(StopWords.mentions("Jutro będzie słońce", "Stop."))
+        assertFalse(StopWords.mentions("", "Stop."))
+    }
 }

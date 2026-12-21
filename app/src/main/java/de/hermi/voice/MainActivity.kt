@@ -655,11 +655,30 @@ class MainActivity : AppCompatActivity() {
             applicationContext, amplify = !config.useOstt, player = player, profiles = bargeInProfiles,
             wakePhrases = WakePhrases.parse(config.wakePhrases), anySpeech = config.interruptByAnySpeech,
             playing = { speechOutput?.isAudible == true },
-            check = { audio, reply -> thread { checkSpeech(audio()) { reply(judge(it)) } } },
+            check = { clip, reply -> thread { checkClip(clip, reply) } },
             onHeard = { heard -> runOnUiThread { onBargeIn(source, heard) } }
         )
         bargeIn = source
         source.listen()
+    }
+
+    /** Hat die Antwort selbst gerade „Stop“ gesagt, gilt es nicht. */
+    private fun checkClip(clip: BargeInSource.Clip, reply: (Heard) -> Unit) {
+        checkSpeech(clip.heard()) { text ->
+            val heard = judge(text)
+            val isCommand = heard == Heard.STOP || heard == Heard.WAKE
+            if (!isCommand || !StopWords.mentions(speechOutput?.spokenText.orEmpty(), text)) {
+                reply(heard)
+                return@checkSpeech
+            }
+            thread {
+                checkSpeech(clip.own()) { own ->
+                    val isOwn = StopWords.mentions(own, text)
+                    if (isOwn) android.util.Log.d("HermiVoice", "Unterbrechen: kam aus der Antwort selbst")
+                    reply(if (isOwn) Heard.NOTHING else heard)
+                }
+            }
+        }
     }
 
     private fun judge(text: String): Heard {

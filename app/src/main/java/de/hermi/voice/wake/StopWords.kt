@@ -24,6 +24,13 @@ object StopWords {
         return true
     }
 
+    /** true, wenn in [spoken] etwas wie [text] vorkommt, auch als Wortanfang: Aus „stopniu“ hört
+     *  ein Erkenner schnell „Stop“. */
+    fun mentions(spoken: String, text: String): Boolean {
+        val heard = words(text)
+        return words(spoken).any { word -> heard.any { word.startsWith(it) } }
+    }
+
     /** Kleingeschrieben, ohne Akzente und Satzzeichen: Erkenner schreiben das verschieden. */
     internal fun words(text: String): List<String> =
         Normalizer.normalize(text.lowercase().replace('ł', 'l'), Normalizer.Form.NFD)

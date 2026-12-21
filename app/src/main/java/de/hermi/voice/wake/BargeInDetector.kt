@@ -2,6 +2,7 @@ package de.hermi.voice.wake
 
 import de.hermi.voice.audio.BandEnergy
 import de.hermi.voice.audio.BandEnergy.BANDS
+import de.hermi.voice.audio.EchoCanceller
 import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.pow
@@ -10,13 +11,17 @@ import kotlin.math.sqrt
 /**
  * Bemerkt, dass jemand in das Vorlesen hineinspricht, und grenzt das Gesagte ein.
  *
- * Solange die Stimme läuft, ist sie am Mikrofon oft so laut wie der Nutzer. Verglichen wird
- * deshalb je Frequenzband mit dem, was gerade aus dem Lautsprecher kommt: Schon wenig nicht
- * erklärbare Sprache genügt für [Event.PAUSE]. In der Stille danach wartet er das Ende des
- * Gesagten ab ([Event.CHECK]). Ob es dem Gerät galt, lässt sich an der Lautstärke nicht
- * ablesen; das entscheidet der Aufrufer am erkannten Text und ruft dann [resume] auf.
- * Nach einem Irrtum pausiert er eine Weile nicht mehr (jedes Mal länger) und meldet einen
- * Verdacht nur noch mit [Event.CHECK], ohne das Vorlesen anzuhalten.
+ * Auch nach dem [de.hermi.voice.audio.EchoCanceller] bleibt etwas von der Stimme übrig.
+ * Verglichen wird deshalb je Frequenzband mit dem, was gerade aus dem Lautsprecher kommt:
+ * Schon wenig nicht erklärbare Sprache genügt für einen Verdacht. Ob es dem Gerät galt,
+ * lässt sich an der Lautstärke nicht ablesen; das entscheidet der Aufrufer am erkannten Text.
+ *
+ * Ohne [mayPause] geht das Vorlesen dabei weiter: Kurz nach dem Verdacht kommt
+ * [Event.CHECK]. Irrtümer hört niemand, er darf also dauerhaft empfindlich bleiben.
+ *
+ * Mit [mayPause] hält ein Verdacht das Vorlesen an ([Event.PAUSE]); in der Stille wartet er
+ * das Ende des Gesagten ab ([Event.CHECK]), und der Aufrufer setzt mit [resume] fort. Nach
+ * einem Irrtum pausiert er eine Weile nicht mehr (jedes Mal länger).
  * Die Grenzwerte stammen aus Simulationen mit echter Sprache, Aufnahmen aus einer Cafeteria
  * und den auf einem Pixel 9 gemessenen Pegeln.
  *
@@ -24,6 +29,7 @@ import kotlin.math.sqrt
  */
 class BargeInDetector(
     private val profile: Profile,
+    private val mayPause: Boolean,
     private val speechProbability: (FloatArray) -> Float
 ) {
     enum class Event { NONE, PAUSE, CHECK }
@@ -40,6 +46,7 @@ class BargeInDetector(
         internal var aligned = false
         internal var windows = 0
         internal var lag = 0
+        internal val canceller = EchoCanceller()
     }
 
     /** Zum Nachjustieren: Pegel am Mikrofon, erwartetes Echo, nicht erklärbarer Anteil. */
@@ -136,7 +143,7 @@ class BargeInDetector(
             return Event.CHECK
         }
         if (hot.count { it } < HOT) return Event.NONE
-        if (windows < noPauseUntil) {
+        if (!mayPause || windows < noPauseUntil) {
             checkIn = WITHOUT_PAUSE
             return Event.NONE
         }

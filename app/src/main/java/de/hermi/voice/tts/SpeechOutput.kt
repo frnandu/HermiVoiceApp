@@ -82,6 +82,10 @@ class SpeechOutput(
     @Volatile var isAudible = false
         private set
 
+    /** Alles, was von der aktuellen Antwort bisher zum Vorlesen eingetroffen ist. */
+    @Volatile var spokenText = ""
+        private set
+
     private fun isCurrent(utteranceId: String?) = utteranceId?.substringBefore('/') == request.toString()
 
     /** Zählt fertige Stücke; die Kennung eines Stücks ist „Nummer der Antwort/Stück“. */
@@ -152,6 +156,7 @@ class SpeechOutput(
             stop()
             receiving = true
             ownPlayback = interruptible()
+            spokenText = ""
             request
         }
         return Answer(id, question).also { it.prepare() }
@@ -171,6 +176,7 @@ class SpeechOutput(
         private var questionGuess: Guess? = null
 
         fun append(text: String) = synchronized(buffer) {
+            synchronized(lock) { if (id == request) spokenText += text }
             buffer.append(text)?.let { piece -> enqueue { speakPiece(piece) } }
             Unit
         }

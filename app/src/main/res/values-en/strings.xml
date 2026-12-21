@@ -420,9 +420,9 @@
     <string name="wake_screen_label">Turn the screen on while you speak (OSTT)</string>
     <string name="wake_screen_hint">With the screen off, Android slows the OSTT app down a lot: the text then takes about 10 seconds. So the screen turns on after the wake words until the message is sent. The built-in speech recognition does not need this.</string>
     <string name="interrupt_label">Interrupt reading aloud by voice</string>
-    <string name="interrupt_hint">Say your wake word to ask something else, or a stop word to end reading. Reading pauses briefly when it might have heard you and continues in the same place if it was only noise, other people or its own voice. Applies from the next answer on.</string>
+    <string name="interrupt_hint">Say your wake word to ask something else, or a stop word to end reading. Normal volume is enough. Noise, other conversations and its own voice do not pause reading. Applies from the next answer on.</string>
     <string name="any_speech_label">Any speech interrupts</string>
-    <string name="any_speech_hint">For quiet places: just start talking, without the wake word. With other people around, leave this off, because their voices would interrupt as well.</string>
+    <string name="any_speech_hint">For quiet places: just start talking, without the wake word. Reading then pauses briefly when it might have heard you. With other people around, leave this off, because their voices would interrupt as well.</string>
     <string name="stop_words_label">Stop words (separated by commas)</string>
     <string name="stop_words_hint">Say only one of these while an answer is being read: reading ends and nothing is sent, confirmed by a short double beep. Any language your speech recognition understands works.</string>
     <string name="follow_up_label">Keep talking without the wake words (seconds)</string>

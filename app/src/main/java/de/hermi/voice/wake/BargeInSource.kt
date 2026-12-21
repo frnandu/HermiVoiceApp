@@ -9,6 +9,7 @@ import android.media.MediaRecorder
 import android.os.SystemClock
 import android.util.Log
 import de.hermi.voice.audio.AudioSource
+import de.hermi.voice.audio.EchoCanceller
 import de.hermi.voice.audio.EchoFilter
 import de.hermi.voice.tts.SpeechPlayer
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -19,13 +20,15 @@ import kotlin.concurrent.thread
 import kotlin.math.tanh
 
 /**
- * Hört während des Vorlesens mit ([BargeInDetector]): Beim leisesten Verdacht hält die Stimme
- * ([player]) an. Ob wirklich der Nutzer gemeint war, sagt [check] anhand des erkannten Textes
- * (gerufen auf dem Audio-Thread, Antwort von überall; die Aufnahme zu holen dauert etwas
- * und gehört auf einen anderen Thread). Bis dahin dauert die Pause höchstens
- * [CLEAR_WAIT_MS]; eine spätere Antwort zählt trotzdem noch. Bei allem anderen geht das
- * Vorlesen an derselben Stelle weiter. Unabhängig davon hört ein eigenes Modell die ganze
- * Zeit auf [wakePhrases].
+ * Hört während des Vorlesens mit. Zuerst rechnet der [EchoCanceller] die eigene Stimme
+ * ([player]) heraus; im Rest sucht der [BargeInDetector] nach Sprache. Ob wirklich der Nutzer
+ * gemeint war, sagt [check] anhand des erkannten Textes (gerufen auf dem Audio-Thread, Antwort
+ * von überall; die Aufnahmen zu holen dauert etwas und gehört auf einen anderen Thread).
+ * Bis dahin geht das Vorlesen einfach weiter. Unabhängig davon hört ein eigenes Modell die
+ * ganze Zeit auf [wakePhrases].
+ *
+ * Nur mit [anySpeech] hält die Stimme beim Verdacht an, höchstens [TALK_WAIT_MS], und geht
+ * bei einem Irrtum an derselben Stelle weiter.
  *
  * [onHeard] kommt genau einmal, auf einem eigenen Thread, nie mit [Heard.NOTHING]. Nach
  * [Heard.TALK] (nur mit [anySpeech]) ist sie selbst die Aufnahme dieser Nachricht: Alles ab
@@ -43,9 +46,12 @@ class BargeInSource(
     private val wakePhrases: List<String>,
     private val anySpeech: Boolean,
     private val playing: () -> Boolean,
-    private val check: (() -> FloatArray, (Heard) -> Unit) -> Unit,
+    private val check: (Clip, (Heard) -> Unit) -> Unit,
     private val onHeard: (Heard) -> Unit
 ) : AudioSource {
+
+    /** Was zu hören war, möglichst ohne die eigene Stimme, und was diese dabei sagte. */
+    class Clip(val heard: () -> FloatArray, val own: () -> FloatArray)
 
     @Volatile override var gain = 1f
     @Volatile private var open = true
@@ -154,6 +160,9 @@ class BargeInSource(
             var detector: BargeInDetector? = null
             val pcm = ShortArray(WakeModel.WINDOW)
             val played = FloatArray(WakeModel.WINDOW)
+            val ahead = FloatArray(WakeModel.WINDOW)
+            val follower = player.Follower()
+            var profile: BargeInDetector.Profile? = null
             val held = ArrayDeque<FloatArray>()
             /** Die letzten Sekunden, um die Vorlesestimme aus einer Aufnahme herauszurechnen. */
             val recent = ArrayDeque<Pair<FloatArray, FloatArray?>>()
@@ -163,22 +172,30 @@ class BargeInSource(
             // Nach dem Ende noch kurz weiterlesen: Das Satzende steckt im Puffer.
             while (open || (sink != null && tail-- > 0)) {
                 if (mic.read(pcm, 0, pcm.size) != pcm.size) break
-                val block = FloatArray(pcm.size) { pcm[it] / 32768f }
+                var block = FloatArray(pcm.size) { pcm[it] / 32768f }
                 val time = recordedAt(mic, frames)
                 frames += pcm.size
+                val isPlaying = playing()
+                if (!interrupted && isPlaying) {
+                    val known = profile
+                        ?: profiles.getOrPut(player.outputType) { BargeInDetector.Profile() }.also { profile = it }
+                    if (!follower.read(time + AHEAD_NANOS, ahead)) ahead.fill(0f)
+                    if (follower.jumped) known.canceller.readjust()
+                    block = known.canceller.process(block, ahead)
+                }
                 held.addLast(block)
                 if (spotting) forWakeWord += block
                 if (!interrupted) {
                     while (!paused && held.size > BEFORE) held.removeFirst()
-                    if (!playing()) continue
-                    val current = detector ?: BargeInDetector(
-                        profiles.getOrPut(player.outputType) { BargeInDetector.Profile() }, vad::compute
-                    ).also { detector = it }
+                    val learned = profile
+                    if (!isPlaying || learned == null) continue
+                    val current = detector
+                        ?: BargeInDetector(learned, mayPause = anySpeech, vad::compute).also { detector = it }
                     val known = player.read(time + BargeInDetector.LOOKAHEAD * WINDOW_NANOS, played)
                     recent.addLast(block to if (known) played.copyOf() else null)
                     if (recent.size > MEMORY) recent.removeFirst()
                     val event = current.accept(block, if (known) played else null)
-                    if (event != BargeInDetector.Event.NONE || ++count % 16 == 0) log(event, current)
+                    if (event != BargeInDetector.Event.NONE || ++count % 16 == 0) log(event, current, learned)
                     when (event) {
                         BargeInDetector.Event.PAUSE -> {
                             player.pause()
@@ -189,12 +206,12 @@ class BargeInSource(
                         BargeInDetector.Event.CHECK -> {
                             if (!paused) {
                                 check(clip(recent, current)) { answers += 0 to it }
-                            } else if (anySpeech && current.isStillTalking) {
+                            } else if (current.isStillTalking) {
                                 interrupted = true
                             } else {
                                 val number = pauses
                                 check(clip(recent, current)) { answers += number to it }
-                                val wait = if (!current.isClear) 0L else if (anySpeech) TALK_WAIT_MS else CLEAR_WAIT_MS
+                                val wait = if (current.isClear) TALK_WAIT_MS else 0L
                                 resumeAt = SystemClock.elapsedRealtime() + wait
                             }
                         }
@@ -243,9 +260,10 @@ class BargeInSource(
         }
 
     /** Nur Pegel, zum Nachjustieren auf echten Geräten. */
-    private fun log(event: BargeInDetector.Event, detector: BargeInDetector) {
-        Log.d(TAG, "Unterbrechen: %s Mikrofon=%.4f Echo=%.4f unerklärt=%.4f Versatz=%d ms%s".format(
-            event, detector.level, detector.expected, detector.unexplained, detector.lagMs,
+    private fun log(event: BargeInDetector.Event, detector: BargeInDetector, profile: BargeInDetector.Profile) {
+        Log.d(TAG, "Unterbrechen: %s Rest=%.4f Echo=%.4f unerklärt=%.4f entfernt=%.0f dB Versatz=%d ms%s".format(
+            event, detector.level, detector.expected, detector.unexplained,
+            profile.canceller.removedDb, detector.lagMs,
             if (detector.isReady) "" else " (lernt)"
         ))
     }
@@ -253,21 +271,23 @@ class BargeInSource(
     /** Stellt das zuletzt Gehörte zum Erkennen bereit; gerechnet wird erst beim Aufruf. */
     private fun clip(
         recent: Collection<Pair<FloatArray, FloatArray?>>, detector: BargeInDetector
-    ): () -> FloatArray {
-        val windows = detector.span
+    ): Clip {
+        val length = minOf(recent.size, detector.span) * WakeModel.WINDOW
         val blocks = recent.toList()
         val delay = (BargeInDetector.LOOKAHEAD * WakeModel.WINDOW + detector.lagMs * WakeModel.SAMPLE_RATE / 1000)
-        return {
-            val mic = FloatArray(blocks.size * WakeModel.WINDOW) { blocks[it / WakeModel.WINDOW].first[it % WakeModel.WINDOW] }
-            val played = FloatArray(mic.size) {
-                val i = it - delay
-                if (i < 0 || i >= mic.size) 0f else blocks[i / WakeModel.WINDOW].second?.get(i % WakeModel.WINDOW) ?: 0f
-            }
-            // Etwas Stille am Ende: Manche Erkenner verschlucken sonst das letzte Wort.
-            EchoFilter.clean(mic, played, minOf(mic.size, windows * WakeModel.WINDOW)).copyOf(
-                minOf(mic.size, windows * WakeModel.WINDOW) + SILENCE
-            )
+        fun own() = FloatArray(blocks.size * WakeModel.WINDOW) {
+            val i = it - delay
+            if (i < 0 || i >= blocks.size * WakeModel.WINDOW) 0f
+            else blocks[i / WakeModel.WINDOW].second?.get(i % WakeModel.WINDOW) ?: 0f
         }
+        // Etwas Stille am Ende: Manche Erkenner verschlucken sonst das letzte Wort.
+        return Clip(heard = {
+            val mic = FloatArray(blocks.size * WakeModel.WINDOW) { blocks[it / WakeModel.WINDOW].first[it % WakeModel.WINDOW] }
+            EchoFilter.clean(mic, own(), length).copyOf(length + SILENCE)
+        }, own = {
+            // Etwas mehr davor: Das Wort kann schon früher begonnen haben.
+            own().takeLast(length + OWN_LEAD).toFloatArray().let { it.copyOf(it.size + SILENCE) }
+        })
     }
 
     private fun deliver(block: FloatArray, target: Sink) {
@@ -283,9 +303,10 @@ class BargeInSource(
         const val BEFORE = 12
         const val TAIL = 9
         const val MEMORY = 190 // 6 s
+        const val AHEAD_NANOS = EchoCanceller.LOOKAHEAD * 1_000_000_000L / WakeModel.SAMPLE_RATE
         const val SILENCE = 3_200
+        const val OWN_LEAD = 8_000
         /** So lange wartet das Vorlesen auf den erkannten Text, wenn deutlich gesprochen wurde. */
-        const val CLEAR_WAIT_MS = 1_200L
         const val TALK_WAIT_MS = 3_000L
     }
 }

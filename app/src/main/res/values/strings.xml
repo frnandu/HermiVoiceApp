@@ -420,9 +420,9 @@
     <string name="wake_screen_label">Bildschirm beim Sprechen einschalten (OSTT)</string>
     <string name="wake_screen_hint">Bei ausgeschaltetem Bildschirm bremst Android die OSTT-App stark: Der Text kommt dann erst nach rund 10 Sekunden. Deshalb geht der Bildschirm nach dem Aktivierungswort an, bis die Nachricht gesendet ist. Die eingebaute Spracherkennung braucht das nicht.</string>
     <string name="interrupt_label">Vorlesen mit der Stimme unterbrechen</string>
-    <string name="interrupt_hint">Sag dein Aktivierungswort, um etwas anderes zu fragen, oder ein Stoppwort, um das Vorlesen zu beenden. Das Vorlesen hält kurz an, wenn es dich gehört haben könnte, und geht an derselben Stelle weiter, wenn es nur Geräusche, andere Leute oder die eigene Stimme waren. Gilt ab der nächsten Antwort.</string>
+    <string name="interrupt_hint">Sag dein Aktivierungswort, um etwas anderes zu fragen, oder ein Stoppwort, um das Vorlesen zu beenden. Normale Lautstärke genügt. Geräusche, andere Gespräche und die eigene Stimme halten das Vorlesen nicht an. Gilt ab der nächsten Antwort.</string>
     <string name="any_speech_label">Jedes Sprechen unterbricht</string>
-    <string name="any_speech_hint">Für ruhige Orte: einfach losreden, ohne Aktivierungswort. Sind andere Leute in der Nähe, besser aus lassen, denn auch deren Stimmen würden unterbrechen.</string>
+    <string name="any_speech_hint">Für ruhige Orte: einfach losreden, ohne Aktivierungswort. Das Vorlesen hält dann kurz an, wenn es dich gehört haben könnte. Sind andere Leute in der Nähe, besser aus lassen, denn auch deren Stimmen würden unterbrechen.</string>
     <string name="stop_words_label">Stoppwörter (durch Komma getrennt)</string>
     <string name="stop_words_hint">Nur eines davon sagen, während vorgelesen wird: Das Vorlesen endet und nichts wird gesendet, ein kurzer Doppelton bestätigt es. Jede Sprache, die deine Spracherkennung versteht, funktioniert.</string>
     <string name="follow_up_label">Weitersprechen ohne Aktivierungswort (Sekunden)</string>
