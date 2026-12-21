@@ -49,6 +49,9 @@ class SpeechPlayer(
     private val timestamp = AudioTimestamp()
 
     private var paused = false
+    /** Wann angehalten wurde und welcher Frame da zu hören war. */
+    private var pausedAt = 0L
+    private var frameAtPause = 0.0
     private var running = false
     private var released = false
 
@@ -87,6 +90,7 @@ class SpeechPlayer(
 
     /** Hält sofort an; [resume] setzt an derselben Stelle fort. */
     fun pause() = synchronized(lock) {
+        if (!paused) track?.let { pausedAt = System.nanoTime(); frameAtPause = frameAt(it, pausedAt) }
         paused = true
         track?.pause()
         Unit
@@ -123,11 +127,11 @@ class SpeechPlayer(
      */
     fun read(nanos: Long, out: FloatArray): Boolean = synchronized(lock) {
         val track = track ?: return false
-        if (paused) return false
-        val first = if (track.getTimestamp(timestamp)) {
-            timestamp.framePosition + (nanos - timestamp.nanoTime) * rate / 1e9
+        val first = if (paused) {
+            if (nanos > pausedAt + FADE_NANOS) return false
+            frameAtPause + (nanos - pausedAt) * rate / 1e9
         } else {
-            playedFrames(track) - rate * USUAL_LATENCY_S + (nanos - System.nanoTime()) * rate / 1e9
+            frameAt(track, nanos)
         }
         val oldest = maxOf(0L, written - history.size)
         for (i in out.indices) {
@@ -136,6 +140,14 @@ class SpeechPlayer(
         }
         true
     }
+
+    /** Welcher Frame zum Zeitpunkt [nanos] zu hören ist. */
+    private fun frameAt(track: AudioTrack, nanos: Long): Double =
+        if (track.getTimestamp(timestamp)) {
+            timestamp.framePosition + (nanos - timestamp.nanoTime) * rate / 1e9
+        } else {
+            playedFrames(track) - rate * USUAL_LATENCY_S + (nanos - System.nanoTime()) * rate / 1e9
+        }
 
     private fun run() {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
@@ -280,6 +292,8 @@ class SpeechPlayer(
         private const val IDLE_MS = 2_000L
         private const val PAD_FRAMES = 1_024
         private const val USUAL_LATENCY_S = 0.06
+        /** So lange klingt nach dem Anhalten noch, was schon unterwegs war. */
+        private const val FADE_NANOS = 150_000_000L
 
         fun toMono(pcm: ByteArray, encoding: Int, channels: Int): ShortArray {
             val bytes = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)

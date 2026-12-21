@@ -25,7 +25,7 @@ object StopWords {
     }
 
     /** Kleingeschrieben, ohne Akzente und Satzzeichen: Erkenner schreiben das verschieden. */
-    private fun words(text: String): List<String> =
+    internal fun words(text: String): List<String> =
         Normalizer.normalize(text.lowercase().replace('ł', 'l'), Normalizer.Form.NFD)
             .replace(Regex("\\p{Mn}"), "")
             .split(Regex("[^\\p{L}\\p{N}]+"))

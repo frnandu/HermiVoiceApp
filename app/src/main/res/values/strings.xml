@@ -419,10 +419,12 @@
     <string name="wake_phrases_hint">Nur englische Wörter. Zwei bis drei Wörter funktionieren am besten; kurze oder alltägliche lösen öfter versehentlich aus.</string>
     <string name="wake_screen_label">Bildschirm beim Sprechen einschalten (OSTT)</string>
     <string name="wake_screen_hint">Bei ausgeschaltetem Bildschirm bremst Android die OSTT-App stark: Der Text kommt dann erst nach rund 10 Sekunden. Deshalb geht der Bildschirm nach dem Aktivierungswort an, bis die Nachricht gesendet ist. Die eingebaute Spracherkennung braucht das nicht.</string>
-    <string name="interrupt_label">Vorlesen durch Sprechen unterbrechen</string>
-    <string name="interrupt_hint">Einfach in normaler Lautstärke hineinsprechen: Das Vorlesen hält an, sobald es etwas gehört haben könnte, stoppt, wenn du weitersprichst, und das Gesagte wird zur nächsten Nachricht. Spricht niemand, geht es an derselben Stelle weiter. Gilt ab der nächsten Antwort; in der ersten Sekunde der allerersten Antwort lernt die App noch den Klang des Telefons.</string>
+    <string name="interrupt_label">Vorlesen mit der Stimme unterbrechen</string>
+    <string name="interrupt_hint">Sag dein Aktivierungswort, um etwas anderes zu fragen, oder ein Stoppwort, um das Vorlesen zu beenden. Das Vorlesen hält kurz an, wenn es dich gehört haben könnte, und geht an derselben Stelle weiter, wenn es nur Geräusche, andere Leute oder die eigene Stimme waren. Gilt ab der nächsten Antwort.</string>
+    <string name="any_speech_label">Jedes Sprechen unterbricht</string>
+    <string name="any_speech_hint">Für ruhige Orte: einfach losreden, ohne Aktivierungswort. Sind andere Leute in der Nähe, besser aus lassen, denn auch deren Stimmen würden unterbrechen.</string>
     <string name="stop_words_label">Stoppwörter (durch Komma getrennt)</string>
-    <string name="stop_words_hint">Nur eines davon sagen, während vorgelesen wird: Das Vorlesen endet und nichts wird gesendet, ein kurzer Doppelton bestätigt es. Jede Sprache, die deine Spracherkennung versteht, funktioniert. Längere Sätze werden wie gewohnt gesendet.</string>
+    <string name="stop_words_hint">Nur eines davon sagen, während vorgelesen wird: Das Vorlesen endet und nichts wird gesendet, ein kurzer Doppelton bestätigt es. Jede Sprache, die deine Spracherkennung versteht, funktioniert.</string>
     <string name="follow_up_label">Weitersprechen ohne Aktivierungswort (Sekunden)</string>
     <string name="follow_up_hint">Nach einer Antwort (und dem Vorlesen) hört HermiVoice so lange weiter zu: Nach dem Ton einfach weitersprechen. Danach ist wieder das Aktivierungswort nötig. 0 schaltet das aus, höchstens 60. Auch Gespräche oder ein Fernseher in der Nähe können in dieser Zeit als Nachricht gesendet werden.</string>
     <string name="wake_save">Speichern</string>

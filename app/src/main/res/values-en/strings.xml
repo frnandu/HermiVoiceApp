@@ -419,10 +419,12 @@
     <string name="wake_phrases_hint">English words only. Phrases of two or three words work best; short or common ones trigger by accident more often.</string>
     <string name="wake_screen_label">Turn the screen on while you speak (OSTT)</string>
     <string name="wake_screen_hint">With the screen off, Android slows the OSTT app down a lot: the text then takes about 10 seconds. So the screen turns on after the wake words until the message is sent. The built-in speech recognition does not need this.</string>
-    <string name="interrupt_label">Interrupt reading aloud by speaking</string>
-    <string name="interrupt_hint">Just start talking in a normal voice: reading pauses as soon as it might have heard you, stops when you keep talking, and what you say becomes the next message. If nobody speaks, it continues where it paused. Applies from the next answer on; the first second of the very first answer is needed to learn the sound of your phone.</string>
+    <string name="interrupt_label">Interrupt reading aloud by voice</string>
+    <string name="interrupt_hint">Say your wake word to ask something else, or a stop word to end reading. Reading pauses briefly when it might have heard you and continues in the same place if it was only noise, other people or its own voice. Applies from the next answer on.</string>
+    <string name="any_speech_label">Any speech interrupts</string>
+    <string name="any_speech_hint">For quiet places: just start talking, without the wake word. With other people around, leave this off, because their voices would interrupt as well.</string>
     <string name="stop_words_label">Stop words (separated by commas)</string>
-    <string name="stop_words_hint">Say only one of these while an answer is being read: reading ends and nothing is sent, confirmed by a short double beep. Any language your speech recognition understands works. Longer sentences are sent as usual.</string>
+    <string name="stop_words_hint">Say only one of these while an answer is being read: reading ends and nothing is sent, confirmed by a short double beep. Any language your speech recognition understands works.</string>
     <string name="follow_up_label">Keep talking without the wake words (seconds)</string>
     <string name="follow_up_hint">After an answer (and reading it aloud), HermiVoice keeps listening for this long: just speak after the sound. After that the wake words are needed again. 0 turns this off, 60 is the maximum. Other people talking or a TV nearby can also be sent as a message during this time.</string>
     <string name="wake_save">Save</string>

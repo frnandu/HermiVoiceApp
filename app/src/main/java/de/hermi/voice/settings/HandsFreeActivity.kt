@@ -27,6 +27,10 @@ class HandsFreeActivity : SettingsSectionActivity() {
             isChecked = config.interruptReading
             setOnCheckedChangeListener { _, checked -> config.interruptReading = checked }
         }
+        findViewById<SwitchCompat>(R.id.anySpeechSwitch).apply {
+            isChecked = config.interruptByAnySpeech
+            setOnCheckedChangeListener { _, checked -> config.interruptByAnySpeech = checked }
+        }
         findViewById<SwitchCompat>(R.id.wakeScreenSwitch).apply {
             isChecked = config.wakeScreen
             setOnCheckedChangeListener { _, checked -> config.wakeScreen = checked }

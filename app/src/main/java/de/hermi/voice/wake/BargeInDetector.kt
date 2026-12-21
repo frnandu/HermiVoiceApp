@@ -8,14 +8,15 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * Erkennt in zwei Schritten, dass jemand in das Vorlesen hineinspricht.
+ * Bemerkt, dass jemand in das Vorlesen hineinspricht, und grenzt das Gesagte ein.
  *
  * Solange die Stimme läuft, ist sie am Mikrofon oft so laut wie der Nutzer. Verglichen wird
  * deshalb je Frequenzband mit dem, was gerade aus dem Lautsprecher kommt: Schon wenig nicht
- * erklärbare Sprache genügt für [Event.PAUSE]. In der Pause ist normale Sprache leicht zu
- * erkennen ([Event.INTERRUPT]); kommt nichts, geht es an derselben Stelle weiter
- * ([Event.RESUME]). Ein Irrtum kostet so nur eine kurze Pause. Die Grenzwerte stammen aus
- * Simulationen mit echter Sprache und den auf einem Pixel 9 gemessenen Pegeln.
+ * erklärbare Sprache genügt für [Event.PAUSE]. In der Stille danach wartet er das Ende des
+ * Gesagten ab ([Event.CHECK]). Ob es dem Gerät galt, lässt sich an der Lautstärke nicht
+ * ablesen; das entscheidet der Aufrufer am erkannten Text und ruft dann [resume] auf.
+ * Die Grenzwerte stammen aus Simulationen mit echter Sprache, Aufnahmen aus einer Cafeteria
+ * und den auf einem Pixel 9 gemessenen Pegeln.
  *
  * [speechProbability] bewertet je [WakeModel.WINDOW] Samples (0..1). Nicht thread-sicher.
  */
@@ -23,7 +24,7 @@ class BargeInDetector(
     private val profile: Profile,
     private val speechProbability: (FloatArray) -> Float
 ) {
-    enum class Event { NONE, PAUSE, INTERRUPT, RESUME }
+    enum class Event { NONE, PAUSE, CHECK }
 
     /** Wie laut der Lautsprecher je Band am Mikrofon ankommt (dB); bleibt über mehrere
      *  Antworten erhalten, damit auch der Anfang der nächsten schon stimmt. */
@@ -47,6 +48,12 @@ class BargeInDetector(
         get() = profile.lag * WakeModel.WINDOW / 16
     val isReady: Boolean
         get() = profile.known
+    /** Bei [Event.CHECK]: Es war deutlich Sprache zu hören, nicht nur ein Verdacht. */
+    var isClear = false
+        private set
+    /** Bei [Event.CHECK]: Es wird immer noch gesprochen. */
+    var isStillTalking = false
+        private set
 
     private val mics = ArrayDeque<FloatArray>()
     private val references = ArrayDeque<FloatArray>()
@@ -56,6 +63,14 @@ class BargeInDetector(
     private var skip = 0
     private var paused = false
     private var pausedFor = 0
+    private var silence = 0
+    private var voiced = 0
+    /** Was in der letzten Pause zu hören war, je Fenster. */
+    private val during = ArrayList<FloatArray>()
+    private var rejected = 0
+    private var lastRejected = 0
+    /** Umgebung (andere Leute, Musik) je Band, gemessen in den Pausen. */
+    private val crowd = FloatArray(BANDS)
     /** Energie der letzten Fenster: nicht erklärbar und erwartet. */
     private val rests = ArrayDeque<Float>()
     private val echoes = ArrayDeque<Float>()
@@ -71,7 +86,7 @@ class BargeInDetector(
         val heard = BandEnergy.of(mic)
         level = sqrt(heard.sum())
         add(levels, level, QUIET_SPAN)
-        if (paused) return listen(isSpeech)
+        if (paused) return listen(isSpeech, heard)
 
         add(mics, heard, HISTORY)
         add(references, if (played == null) FloatArray(BANDS) else BandEnergy.of(played), HISTORY)
@@ -83,12 +98,14 @@ class BargeInDetector(
         learn(heard, echo)
         if (!profile.known) return Event.NONE
 
+        if (windows % 8 == 0) measureNoise()
         var explained = 0f
         var rest = 0f
         for (b in 0 until BANDS) {
             val limit = echo[b] * power(profile.gain[b])
             explained += limit
-            rest += maxOf(0f, heard[b] - MARGIN * limit)
+            crowd[b] *= CROWD_FADE
+            rest += maxOf(0f, heard[b] - MARGIN * limit - ABOVE_NOISE * maxOf(noise[b], crowd[b]))
         }
         expected = sqrt(explained)
         unexplained = sqrt(rest)
@@ -102,21 +119,51 @@ class BargeInDetector(
         hot.clear()
         paused = true
         pausedFor = 0
+        silence = 0
+        voiced = 0
+        during.clear()
         return Event.PAUSE
     }
 
-    private fun listen(isSpeech: Boolean): Event {
+    private fun listen(isSpeech: Boolean, heard: FloatArray): Event {
         pausedFor++
-        // Erst muss verklingen, was noch unterwegs war; danach genügt ein Fenster Sprache.
-        // Ein kurzes „Stop“ ist dann oft schon vorbei, zählt aber, wenn es deutlich war.
-        if (pausedFor <= FADE) return Event.NONE
-        if (clarity > CERTAIN || (isSpeech && level > floor())) return Event.INTERRUPT
-        if (pausedFor < FADE + LISTEN) return Event.NONE
+        // Erst muss verklingen, was noch unterwegs war.
+        if (pausedFor <= FADE || silence < 0) return Event.NONE
+        during += heard
+        if (isSpeech && level > floor()) { voiced++; silence = 0 } else silence++
+        isStillTalking = pausedFor >= LONGEST
+        val enough = if (voiced > 0) ENDED else UNHEARD
+        if (silence < enough && !isStillTalking) return Event.NONE
+        isClear = voiced > 0 || clarity > CLEAR
+        silence = -1 // nur einmal melden
+        return Event.CHECK
+    }
+
+    /** Das Vorlesen geht nach einer Pause weiter: Es war nicht der Nutzer. */
+    fun resume() {
+        if (!paused) return
         paused = false
+        // Wer lange oder immer wieder redet, ohne das Gerät zu meinen, zählt künftig erst, wenn
+        // er lauter wird. Sonst gilt nur, was fast die ganze Pause zu hören war: Ein kurzes,
+        // überhörtes „Stop“ darf nicht dazu führen, dass der Nutzer schreien muss.
+        if (windows - lastRejected > FORGET) rejected = 0
+        if (voiced > 0) { rejected++; lastRejected = windows }
+        val isChatter = voiced >= LONG_SPEECH || rejected >= PATIENCE
+        if (during.isNotEmpty()) for (b in 0 until BANDS) {
+            val sorted = during.map { it[b] }.sorted()
+            crowd[b] = maxOf(crowd[b], sorted[if (isChatter) sorted.size * 9 / 10 else sorted.size / 2])
+        }
         mics.clear()
         references.clear()
         skip = AFTER_PAUSE
-        return Event.RESUME
+    }
+
+    private val noise = FloatArray(BANDS)
+
+    /** Gleichmäßiges Rauschen: was auch in den leisesten Fenstern noch da ist. */
+    private fun measureNoise() {
+        if (mics.size < HISTORY / 2) return
+        for (b in 0 until BANDS) noise[b] = mics.map { it[b] }.sorted()[mics.size / 10]
     }
 
     /** Leiser spricht niemand mit dem Gerät; in lauter Umgebung entsprechend mehr. */
@@ -210,16 +257,27 @@ class BargeInDetector(
 
         private const val SPEECH = 0.5f
         /** Erst ab diesem Vielfachen des erwarteten Echos gilt ein Band als nicht erklärt. */
-        private const val MARGIN = 1.5f
+        private const val MARGIN = 2f
         /** So viel der Energie muss unerklärt sein, in [HOT] der letzten [SPAN] Fenster. */
-        private const val SHARE = 0.4f
+        private const val SHARE = 0.5f
         private const val SPAN = 5
         private const val HOT = 3
-        /** In der Pause: verklingen lassen, dann höchstens so lange auf Sprache warten. */
+        /** So weit muss der Nutzer aus Rauschen und Stimmengewirr herausragen (Energie). */
+        private const val ABOVE_NOISE = 3f
+        /** Etwa 1 dB je Sekunde. */
+        private const val CROWD_FADE = 0.993f
+        /** In der Pause: verklingen lassen, dann auf das Ende des Gesagten warten. */
         private const val FADE = 5
-        private const val LISTEN = 14
-        /** Ab diesem Vielfachen des erwarteten Echos war es sicher der Nutzer. */
-        private const val CERTAIN = 2.5f
+        private const val ENDED = 10
+        private const val UNHEARD = 6
+        private const val LONGEST = 45
+        /** So viele Fenster Sprache hat kein Stoppwort. */
+        private const val LONG_SPEECH = 20
+        /** So viele Irrtümer nacheinander, dann redet wohl jemand anderes; nach [FORGET] vergessen. */
+        private const val PATIENCE = 3
+        private const val FORGET = 600
+        /** Ab diesem Vielfachen des erwarteten Echos war es wohl der Nutzer. */
+        private const val CLEAR = 1.2f
         /** Nach der Pause, bis Wiedergabe und Mikrofon wieder zusammenpassen. */
         private const val AFTER_PAUSE = 12
         private const val USUAL = 0.8f

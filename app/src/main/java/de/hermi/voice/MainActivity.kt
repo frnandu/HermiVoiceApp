@@ -89,6 +89,7 @@ import de.hermi.voice.stt.OsttDictation
 import de.hermi.voice.wake.BargeInDetector
 import de.hermi.voice.wake.BargeInSource
 import de.hermi.voice.wake.Chime
+import de.hermi.voice.wake.Heard
 import de.hermi.voice.wake.ScreenWake
 import de.hermi.voice.wake.SpeechEndDetector
 import de.hermi.voice.wake.WakeModel
@@ -97,6 +98,7 @@ import de.hermi.voice.wake.WakePhrases
 import de.hermi.voice.wake.WakeWordService
 import de.hermi.voice.stt.OsttSession
 import de.hermi.voice.stt.SherpaRecognizer
+import de.hermi.voice.stt.SpeechCheck
 import de.hermi.voice.update.UpdateManager
 import de.hermi.voice.tts.SpeechOutput
 import java.io.File
@@ -238,6 +240,9 @@ class MainActivity : AppCompatActivity() {
     private val bargeInProfiles = java.util.concurrent.ConcurrentHashMap<Int, BargeInDetector.Profile>()
     /** Hat das Vorlesen unterbrochen und puffert, bis die Aufnahme beginnen kann. */
     private var interruption: BargeInSource? = null
+    private var interruptionBy = Heard.TALK
+    /** Liest beim Vorlesen mit OSTT, was gerade gesagt wurde. */
+    private var speechCheck: SpeechCheck? = null
     /** Die aktuelle Aufnahme hat das Vorlesen unterbrochen: Stoppwörter gelten. */
     private var interruptedReading = false
     private var speaking = false
@@ -640,33 +645,81 @@ class MainActivity : AppCompatActivity() {
         if (wanted == (bargeIn != null)) return
         bargeIn?.close()
         bargeIn = null
+        speechCheck?.close()
+        speechCheck = null
         // Nur was die App selbst abspielt, lässt sich anhalten.
         val player = speechOutput?.activePlayer
         if (!wanted || player == null) return
         lateinit var source: BargeInSource
         source = BargeInSource(
             applicationContext, amplify = !config.useOstt, player = player, profiles = bargeInProfiles,
+            wakePhrases = WakePhrases.parse(config.wakePhrases), anySpeech = config.interruptByAnySpeech,
             playing = { speechOutput?.isAudible == true },
-            onSpeech = { runOnUiThread { onBargeIn(source) } }
+            check = { audio, reply -> thread { checkSpeech(audio()) { reply(judge(it)) } } },
+            onHeard = { heard -> runOnUiThread { onBargeIn(source, heard) } }
         )
         bargeIn = source
         source.listen()
     }
 
-    private fun onBargeIn(source: BargeInSource) {
+    private fun judge(text: String): Heard {
+        val heard = Heard.of(text, config.stopWords, WakePhrases.parse(config.wakePhrases), config.interruptByAnySpeech)
+        // Ohne Wortlaut: Es können fremde Gespräche sein.
+        android.util.Log.d("HermiVoice", "Unterbrechen: ${text.length} Zeichen erkannt -> $heard")
+        return heard
+    }
+
+    /** Lässt eine kurze Aufnahme vom eingestellten Erkenner lesen; [onText] kommt auf einem
+     *  beliebigen Thread, bei Problemen mit leerem Text. Nicht auf dem Main-Thread aufrufen. */
+    private fun checkSpeech(audio: FloatArray, onText: (String) -> Unit) {
+        if (config.useOstt) {
+            runOnUiThread {
+                val component = Ostt.component(this).takeIf { osttProblem() == null }
+                if (component == null || bargeIn == null || Build.VERSION.SDK_INT < 33) {
+                    onText("")
+                    return@runOnUiThread
+                }
+                val check = speechCheck ?: SpeechCheck(this, component).also { speechCheck = it }
+                check.recognize(audio, onText)
+            }
+            return
+        }
+        val gain = config.micGain
+        val louder = FloatArray(audio.size) { kotlin.math.tanh(audio[it] * gain) }
+        onText(synchronized(recognizerLock) {
+            val rec = recognizer
+            if (recognizerReleased || rec == null) return@synchronized ""
+            val stream = rec.createStream()
+            try {
+                rec.feed(stream, louder)
+                rec.finalResult(stream)
+            } finally {
+                stream.release()
+            }
+        })
+    }
+
+    private fun onBargeIn(source: BargeInSource, heard: Heard) {
         if (bargeIn !== source) { // inzwischen beendet
             speechOutput?.activePlayer?.resume()
             return
         }
         bargeIn = null
-        interruption = source
+        followUpPending = false
+        if (heard != Heard.TALK) source.close()
+        speechCheck?.close()
+        speechCheck = null
+        if (heard != Heard.STOP) {
+            interruption = source
+            interruptionBy = heard
+        }
         speechOutput?.stop()
         // Kommt die Antwort noch herein, endet sie hier; der empfangene Text bleibt stehen.
         activeStreamCancel?.let {
             it.keepPartial = true
             it.cancel()
         }
-        recordInterruption()
+        if (heard == Heard.STOP) Chime.STOPPED.play() else recordInterruption()
     }
 
     /** Nimmt die Unterbrechung auf, sobald die abgebrochene Antwort abgeschlossen ist. */
@@ -677,7 +730,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
         interruption = null
-        if (recording) source.close() else listenHandsFree(followUp = false, source)
+        when {
+            recording -> source.close()
+            interruptionBy == Heard.TALK -> listenHandsFree(followUp = false, source)
+            else -> {
+                listenHandsFree(followUp = false)
+                // „Hey dude, stop“ ist ebenfalls keine Nachricht.
+                interruptedReading = recording
+            }
+        }
     }
 
     /** Nimmt freihändig auf: nach dem Aktivierungswort, als Rückfrage auf eine Antwort oder
@@ -3780,6 +3841,8 @@ class MainActivity : AppCompatActivity() {
         screenWake.release()
         bargeIn?.close()
         bargeIn = null
+        speechCheck?.close()
+        speechCheck = null
         interruption?.close()
         interruption = null
         // Sprachausgabe-Engine freigeben und TTS-Dienst beenden.

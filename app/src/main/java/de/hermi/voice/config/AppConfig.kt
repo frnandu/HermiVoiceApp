@@ -85,10 +85,15 @@ class AppConfig(context: Context) {
         get() = prefs.getBoolean(KEY_WAKE_SCREEN, true)
         set(value) = prefs.edit().putBoolean(KEY_WAKE_SCREEN, value).apply()
 
-    /** Freihändig: Hineinsprechen unterbricht das Vorlesen. */
+    /** Freihändig: Das Vorlesen lässt sich mit der Stimme unterbrechen. */
     var interruptReading: Boolean
         get() = prefs.getBoolean(KEY_INTERRUPT_READING, true)
         set(value) = prefs.edit().putBoolean(KEY_INTERRUPT_READING, value).apply()
+
+    /** Jedes Hineinsprechen unterbricht, nicht nur Aktivierungs- und Stoppwörter. */
+    var interruptByAnySpeech: Boolean
+        get() = prefs.getBoolean(KEY_INTERRUPT_BY_ANY_SPEECH, false)
+        set(value) = prefs.edit().putBoolean(KEY_INTERRUPT_BY_ANY_SPEECH, value).apply()
 
     /** Wörter, die das Vorlesen beenden, ohne gesendet zu werden (leer = keine). */
     var stopWords: String
@@ -647,6 +652,7 @@ class AppConfig(context: Context) {
         private const val KEY_WAKE_PHRASES = "wake_phrases"
         private const val KEY_WAKE_SCREEN = "wake_screen"
         private const val KEY_STOP_WORDS = "stop_words"
+        private const val KEY_INTERRUPT_BY_ANY_SPEECH = "interrupt_by_any_speech"
         private const val KEY_INTERRUPT_READING = "interrupt_reading"
         private const val KEY_FOLLOW_UP_SECONDS = "follow_up_seconds"
         const val DEFAULT_FOLLOW_UP_SECONDS = 10

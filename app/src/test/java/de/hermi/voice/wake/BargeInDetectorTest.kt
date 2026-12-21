@@ -24,7 +24,8 @@ class BargeInDetectorTest {
     }
 
     /** Lässt [seconds] laufen: Echo mit [echo]-facher Lautstärke, dazu der Nutzer mit
-     *  Pegel [user] und Tonhöhe [pitch]. Liefert alle Ereignisse; nach PAUSE schweigt der Lautsprecher. */
+     *  Pegel [user] und Tonhöhe [pitch]. Liefert alle Ereignisse; nach PAUSE
+     *  schweigt der Lautsprecher, CHECK beendet den Lauf. */
     private fun run(seconds: Double, echo: Float, user: Float = 0f, pitch: Int = 2_000): List<Event> {
         val events = ArrayList<Event>()
         repeat((seconds * 16_000 / WakeModel.WINDOW).toInt()) {
@@ -35,11 +36,15 @@ class BargeInDetectorTest {
             val event = detector.accept(mic, if (playing) voice[window + BargeInDetector.LOOKAHEAD] else null)
             if (playing) window++
             if (event == Event.PAUSE) playing = false
-            if (event == Event.RESUME) playing = true
             if (event != Event.NONE) events += event
-            if (event == Event.INTERRUPT) return events
+            if (event == Event.CHECK) return events
         }
         return events
+    }
+
+    private fun resume() {
+        detector.resume()
+        playing = true
     }
 
     @Test
@@ -49,30 +54,44 @@ class BargeInDetectorTest {
     }
 
     @Test
-    fun userQuieterThanTheVoiceInterrupts() {
+    fun userQuieterThanTheVoiceIsChecked() {
         run(5.0, echo = 0.3f)
-        assertEquals(listOf(Event.PAUSE, Event.INTERRUPT), run(1.0, echo = 0.3f, user = 0.015f))
+        assertEquals(listOf(Event.PAUSE), run(0.7, echo = 0.3f, user = 0.015f))
+        probability = 0f
+        assertEquals(listOf(Event.CHECK), run(1.0, echo = 0.3f))
+        assertTrue(detector.isClear)
+        assertFalse(detector.isStillTalking)
     }
 
     @Test
-    fun readingContinuesWhenNobodyKeepsTalking() {
+    fun aLongMessageIsReportedBeforeItEnds() {
         run(5.0, echo = 0.3f)
-        assertEquals(listOf(Event.PAUSE), run(0.15, echo = 0.3f, user = 0.03f))
-        val after = run(5.0, echo = 0.3f)
-        assertEquals(Event.RESUME, after.first())
-        assertFalse(Event.INTERRUPT in after)
+        assertEquals(listOf(Event.PAUSE, Event.CHECK), run(5.0, echo = 0.3f, user = 0.03f))
+        assertTrue(detector.isStillTalking)
     }
 
     /** Nach mehreren vergeblichen Pausen musste man schreien, um noch gehört zu werden. */
     @Test
     fun staysSensitiveAfterNeedlessPauses() {
         run(5.0, echo = 0.3f)
-        repeat(8) {
+        repeat(20) {
             // In der Tonlage der Vorlesestimme, sonst verwechselt sie niemand.
-            run(0.2, echo = 0.3f, user = 0.04f, pitch = 500)
-            assertFalse(Event.INTERRUPT in run(1.5, echo = 0.3f))
+            assertEquals(listOf(Event.PAUSE), run(0.2, echo = 0.3f, user = 0.045f, pitch = 500))
+            assertEquals(listOf(Event.CHECK), run(1.0, echo = 0.3f))
+            resume()
+            run(1.0, echo = 0.3f)
         }
-        assertEquals(listOf(Event.PAUSE, Event.INTERRUPT), run(0.6, echo = 0.3f, user = 0.04f, pitch = 500))
+    }
+
+    /** Redet die Umgebung ununterbrochen, soll nicht alle paar Sekunden pausiert werden. */
+    @Test
+    fun getsUsedToPeopleTalkingNearby() {
+        run(5.0, echo = 0.3f)
+        assertEquals(listOf(Event.PAUSE, Event.CHECK), run(5.0, echo = 0.3f, user = 0.03f))
+        resume()
+        assertEquals(emptyList<Event>(), run(4.0, echo = 0.3f, user = 0.03f))
+        // Wer deutlich lauter ist, kommt trotzdem durch.
+        assertEquals(Event.PAUSE, run(1.0, echo = 0.3f, user = 0.09f).first())
     }
 
     @Test
@@ -83,8 +102,8 @@ class BargeInDetectorTest {
     }
 
     @Test
-    fun interruptsWithHeadphones() {
+    fun worksWithHeadphones() {
         run(5.0, echo = 0f)
-        assertEquals(listOf(Event.PAUSE, Event.INTERRUPT), run(1.0, echo = 0f, user = 0.01f))
+        assertEquals(listOf(Event.PAUSE), run(1.0, echo = 0f, user = 0.01f))
     }
 }
